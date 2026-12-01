@@ -21,6 +21,9 @@ Download `quick-photo-resizer.exe` from the
 [latest build](../../actions/workflows/build.yml) (or a release) and put it
 anywhere, for example `C:\Tools\QuickPhotoResizer\`. Double-click to run.
 
+The `.exe` is not code-signed, so the first launch may show a "Windows
+protected your PC" notice: choose **More info → Run anyway**.
+
 To add the right-click menu, open **⋯ → Settings** and switch on
 **Show “Quick Resize” when right-clicking photos**. It is registered for your
 user only and needs no administrator rights. If you move the `.exe`, switch
