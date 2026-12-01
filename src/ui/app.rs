@@ -119,6 +119,10 @@ impl App {
             incoming,
             frame: 0,
         };
+        // Heal the right-click menu if the app was moved since it was registered.
+        if app.cfg.settings.context_menu {
+            let _ = shell::sync(&app.cfg);
+        }
         match launch {
             Launch::Open(paths) => app.add_paths(&paths),
             Launch::Crop(path) => {
@@ -268,15 +272,17 @@ impl App {
             let mut job = self.job.take().unwrap();
             job.summary.cancelled = job.cancel.load(Ordering::Relaxed);
             let clean = job.summary.failed.is_empty() && !job.summary.cancelled;
+            // A quick crop only counts as done if the file was really written.
+            let closes = job.close_when_done && clean && job.summary.saved > 0;
             if self.cfg.settings.open_when_done && clean {
                 if let Some(path) = &job.summary.reveal {
                     shell::reveal(path);
                 }
             }
-            if job.close_when_done && clean {
+            if closes {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if job.close_when_done {
-                // Quick crop failed: fall back to the full window so the error is visible.
+                // Quick crop didn't save: fall back to the full window so the reason is visible.
                 self.quick_crop = false;
                 self.view = View::Main;
             }
@@ -342,7 +348,6 @@ impl App {
             if self.quick_crop {
                 return;
             }
-            self.view = View::Main;
             self.add_paths(&dropped);
         }
         if let Some(rx) = &self.incoming {
@@ -725,7 +730,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let headline = if summary.cancelled {
                     format!("Stopped after {}", plural(summary.saved, "photo"))
-                } else if summary.saved == 0 && !summary.failed.is_empty() {
+                } else if summary.saved == 0 {
                     "Nothing was saved".to_owned()
                 } else {
                     format!("{} saved", plural(summary.saved, "photo"))

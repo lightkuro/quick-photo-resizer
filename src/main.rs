@@ -17,6 +17,14 @@ fn main() {
             instance::Role::Primary(incoming) => window(Launch::Open(paths), Some(incoming)),
             instance::Role::Standalone => window(Launch::Open(paths), None),
         },
+        Command::Crop(path) if !path.is_file() || !core::pipeline::is_supported(&path) => {
+            shell::message(
+                "Quick Photo Resizer",
+                &format!("“{}” isn't a photo this app can open.", path.display()),
+                true,
+            );
+            1
+        }
         Command::Crop(path) => window(Launch::Crop(path), None),
         Command::Preset { id, paths } => cli::run_preset(&id, &paths),
         Command::Register => cli::set_menu(true),

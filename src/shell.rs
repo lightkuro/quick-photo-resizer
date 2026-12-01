@@ -116,6 +116,14 @@ mod imp {
         let exe = exe.to_string_lossy().into_owned();
         let root = RegKey::predef(HKEY_CURRENT_USER);
 
+        // Nothing to do when the menu already matches (checked on every launch).
+        let signature = format!("{exe}|{entries:?}");
+        let current: Option<String> = root.open_subkey(SHARED).ok().and_then(|key| key.get_value("Signature").ok());
+        let installed = parents().iter().all(|parent| root.open_subkey(parent).is_ok());
+        if installed && current.as_deref() == Some(signature.as_str()) {
+            return Ok(());
+        }
+
         for parent in parents() {
             let for_folders = parent.contains("\\Directory\\");
             delete_tree(&root, &parent)?;
@@ -151,6 +159,7 @@ mod imp {
         delete_tree(&root, SHARED)?;
         let (shared, _) = root.create_subkey(SHARED)?;
         shared.set_value("Exe", &exe)?;
+        shared.set_value("Signature", &signature)?;
         for entry in entries {
             let (item, _) = shared.create_subkey(&entry.key)?;
             item.set_value("Title", &entry.title)?;
@@ -159,7 +168,6 @@ mod imp {
             item.set_value("Separator", &(entry.separator_before as u32))?;
             item.set_value("Single", &(entry.single as u32))?;
         }
-        notify_shell();
         Ok(())
     }
 
@@ -169,18 +177,7 @@ mod imp {
             delete_tree(&root, &parent)?;
         }
         delete_tree(&root, SHARED)?;
-        notify_shell();
         Ok(())
-    }
-
-    /// Ask Explorer to re-read file associations so the menu updates at once.
-    fn notify_shell() {
-        #[link(name = "shell32")]
-        extern "system" {
-            fn SHChangeNotify(event: i32, flags: u32, item1: *const core::ffi::c_void, item2: *const core::ffi::c_void);
-        }
-        const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
-        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, 0, core::ptr::null(), core::ptr::null()) };
     }
 
     pub fn reveal(path: &Path) {

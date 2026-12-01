@@ -116,6 +116,9 @@ impl PresetsDialog {
                             ui.add_enabled_ui(can_pin, |ui| {
                                 widgets::toggle_row(ui, "Show in right-click menu", &mut preset.pinned);
                             });
+                            if !can_pin {
+                                widgets::caption(ui, "The menu is full. Turn this off for another preset first.");
+                            }
                             ui.horizontal(|ui| {
                                 if Btn::danger("Delete").icon(Icon::Trash).show(ui).clicked() {
                                     remove = Some(i);

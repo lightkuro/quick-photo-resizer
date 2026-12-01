@@ -639,6 +639,8 @@ impl CropEditor {
         self.poll(ui.ctx());
         let p = Palette::of(ui);
         let mut event = None;
+        // Sampled before the fields run: Enter in a field commits the number, nothing more.
+        let typing = ui.ctx().text_edit_focused();
 
         egui::Panel::right("crop-sidebar")
             .exact_size(super::app::SIDEBAR_WIDTH)
@@ -658,7 +660,7 @@ impl CropEditor {
             self.canvas(ui, rect, &note);
         });
 
-        if !busy && event.is_none() && !ui.ctx().text_edit_focused() {
+        if !busy && event.is_none() && !typing && !ui.ctx().text_edit_focused() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 event = Some(Event::Cancel);
             } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) && self.texture.is_some() {
