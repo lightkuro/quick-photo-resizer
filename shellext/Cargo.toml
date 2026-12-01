@@ -1,0 +1,21 @@
+[package]
+name = "qpr-shellext"
+version = "0.1.0"
+edition = "2021"
+description = "Windows 11 right-click menu extension for Quick Photo Resizer"
+publish = false
+
+[lib]
+name = "qpr_shellext"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+windows-registry = "0.101"
+# The `implement` macro expands to paths rooted at this crate.
+windows-core = "0.101"

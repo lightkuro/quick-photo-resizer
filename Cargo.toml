@@ -1,0 +1,42 @@
+[package]
+name = "quick-photo-resizer"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight photo resizer and cropper for Windows"
+publish = false
+
+[workspace]
+members = ["shellext"]
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif", "tiff"] }
+fast_image_resize = { version = "6", features = ["image"] }
+webp = { version = "0.3", default-features = false }
+img-parts = "0.4"
+rfd = "0.18"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Image codecs are far too slow unoptimised, even while developing.
+[profile.dev.package."*"]
+opt-level = 2

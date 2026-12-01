@@ -1,0 +1,482 @@
+//! Small custom-drawn controls shared by every screen.
+
+use super::theme::{self, mix, Palette};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
+};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Plus,
+    Close,
+    Check,
+    Ellipsis,
+    Crop,
+    RotateCw,
+    RotateCcw,
+    FlipH,
+    FlipV,
+    Photo,
+    Trash,
+    ChevronDown,
+    ChevronUp,
+    Swap,
+    Menu,
+    Warning,
+}
+
+/// Paint `icon` centred in `rect`, drawn on a `size` point grid.
+pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
+    let origin = rect.center() - Vec2::splat(size / 2.0);
+    let p = |x: f32, y: f32| origin + vec2(x * size, y * size);
+    let stroke = Stroke::new((size / 11.0).clamp(1.3, 2.0), color);
+    let line = |points: &[(f32, f32)]| {
+        painter.line(points.iter().map(|&(x, y)| p(x, y)).collect(), stroke);
+    };
+    let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<Pos2> {
+        (0..=20)
+            .map(|i| {
+                let a = from + (to - from) * i as f32 / 20.0;
+                p(cx + r * a.cos(), cy + r * a.sin())
+            })
+            .collect()
+    };
+    match icon {
+        Icon::Plus => {
+            line(&[(0.5, 0.14), (0.5, 0.86)]);
+            line(&[(0.14, 0.5), (0.86, 0.5)]);
+        }
+        Icon::Close => {
+            line(&[(0.2, 0.2), (0.8, 0.8)]);
+            line(&[(0.8, 0.2), (0.2, 0.8)]);
+        }
+        Icon::Check => line(&[(0.16, 0.54), (0.4, 0.77), (0.84, 0.26)]),
+        Icon::Ellipsis => {
+            for x in [0.18, 0.5, 0.82] {
+                painter.circle_filled(p(x, 0.5), size * 0.085, color);
+            }
+        }
+        Icon::Crop => {
+            line(&[(0.27, 0.04), (0.27, 0.73), (0.96, 0.73)]);
+            line(&[(0.04, 0.27), (0.73, 0.27), (0.73, 0.96)]);
+        }
+        Icon::RotateCw | Icon::RotateCcw => {
+            // Three-quarter ring ending in an arrowhead at the top right;
+            // mirrored for the counter-clockwise variant.
+            let mirror = icon == Icon::RotateCcw;
+            let fx = |q: Pos2| if mirror { pos2(2.0 * rect.center().x - q.x, q.y) } else { q };
+            let (cx, cy, r) = (0.5f32, 0.54f32, 0.36f32);
+            let (from, to) = (40f32.to_radians(), 300f32.to_radians());
+            let ring: Vec<Pos2> = arc(cx, cy, r, from, to).into_iter().map(fx).collect();
+            painter.line(ring, stroke);
+            let tip = (cx + r * to.cos(), cy + r * to.sin());
+            // Direction of travel at the tip, then two barbs swept back from it.
+            let (tx, ty) = (-to.sin(), to.cos());
+            let barb = |turn: f32| {
+                let (s, c) = turn.to_radians().sin_cos();
+                let (bx, by) = (-(tx * c - ty * s), -(tx * s + ty * c));
+                fx(p(tip.0 + bx * 0.3, tip.1 + by * 0.3))
+            };
+            painter.line(vec![barb(38.0), fx(p(tip.0, tip.1)), barb(-52.0)], stroke);
+        }
+        Icon::FlipH | Icon::FlipV => {
+            let t = |x: f32, y: f32| if icon == Icon::FlipH { p(x, y) } else { p(y, x) };
+            painter.line(vec![t(0.5, 0.06), t(0.5, 0.94)], Stroke::new(stroke.width * 0.8, color));
+            painter.line(vec![t(0.36, 0.24), t(0.06, 0.78), t(0.36, 0.78), t(0.36, 0.24)], stroke);
+            painter.add(egui::Shape::convex_polygon(
+                vec![t(0.64, 0.24), t(0.94, 0.78), t(0.64, 0.78)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Photo => {
+            let r = Rect::from_min_max(p(0.06, 0.14), p(0.94, 0.86));
+            painter.rect_stroke(r, size * 0.14, stroke, StrokeKind::Middle);
+            painter.circle_filled(p(0.33, 0.38), size * 0.075, color);
+            line(&[(0.1, 0.78), (0.4, 0.52), (0.56, 0.66), (0.7, 0.54), (0.9, 0.74)]);
+        }
+        Icon::Trash => {
+            line(&[(0.1, 0.24), (0.9, 0.24)]);
+            line(&[(0.38, 0.24), (0.38, 0.1), (0.62, 0.1), (0.62, 0.24)]);
+            line(&[(0.2, 0.24), (0.26, 0.92), (0.74, 0.92), (0.8, 0.24)]);
+        }
+        Icon::ChevronDown => line(&[(0.22, 0.38), (0.5, 0.66), (0.78, 0.38)]),
+        Icon::ChevronUp => line(&[(0.22, 0.62), (0.5, 0.34), (0.78, 0.62)]),
+        Icon::Swap => {
+            line(&[(0.1, 0.34), (0.9, 0.34)]);
+            line(&[(0.7, 0.14), (0.9, 0.34), (0.7, 0.54)]);
+            line(&[(0.9, 0.7), (0.1, 0.7)]);
+            line(&[(0.3, 0.5), (0.1, 0.7), (0.3, 0.9)]);
+        }
+        Icon::Menu => {
+            let r = Rect::from_min_max(p(0.08, 0.08), p(0.92, 0.92));
+            painter.rect_stroke(r, size * 0.16, stroke, StrokeKind::Middle);
+            line(&[(0.28, 0.36), (0.72, 0.36)]);
+            line(&[(0.28, 0.64), (0.72, 0.64)]);
+        }
+        Icon::Warning => {
+            line(&[(0.5, 0.1), (0.95, 0.88), (0.05, 0.88), (0.5, 0.1)]);
+            line(&[(0.5, 0.4), (0.5, 0.62)]);
+            painter.circle_filled(p(0.5, 0.75), size * 0.05, color);
+        }
+    }
+}
+
+/// One line of text cut off with an ellipsis at `max_width`.
+pub fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
+fn hover_t(ui: &Ui, response: &Response) -> f32 {
+    ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12)
+}
+
+/// Buttons shrink a touch while held, which makes clicks feel physical.
+fn pressed_rect(ui: &Ui, response: &Response, rect: Rect) -> Rect {
+    let t = ui.ctx().animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.08);
+    rect.shrink(t * 1.2)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+pub struct Btn<'a> {
+    text: &'a str,
+    kind: Kind,
+    icon: Option<Icon>,
+    full_width: bool,
+    enabled: bool,
+    height: f32,
+    min_width: f32,
+}
+
+impl<'a> Btn<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self { text, kind: Kind::Secondary, icon: None, full_width: false, enabled: true, height: 30.0, min_width: 0.0 }
+    }
+    pub fn primary(text: &'a str) -> Self {
+        Self { kind: Kind::Primary, ..Self::new(text) }
+    }
+    pub fn ghost(text: &'a str) -> Self {
+        Self { kind: Kind::Ghost, ..Self::new(text) }
+    }
+    pub fn danger(text: &'a str) -> Self {
+        Self { kind: Kind::Danger, ..Self::new(text) }
+    }
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let p = Palette::of(ui);
+        let font = if self.kind == Kind::Primary { theme::bold(theme::BODY) } else { theme::font(theme::BODY) };
+        let galley = ui.painter().layout_no_wrap(self.text.to_owned(), font, Color32::PLACEHOLDER);
+        let icon_w = if self.icon.is_some() { 14.0 + if self.text.is_empty() { 0.0 } else { 7.0 } } else { 0.0 };
+        let pad = if self.kind == Kind::Ghost { 9.0 } else { 14.0 };
+        let mut width = (galley.size().x + icon_w + pad * 2.0).max(self.min_width);
+        if self.full_width {
+            width = ui.available_width();
+        }
+        let sense = if self.enabled { Sense::click() } else { Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense);
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let t = if self.enabled { hover_t(ui, &response) } else { 0.0 };
+        let (fill, text_color) = match self.kind {
+            Kind::Primary => (mix(p.accent, p.accent_hover, t), p.on_accent),
+            Kind::Secondary => (mix(p.control, p.control_hover, t), p.text),
+            Kind::Ghost => (mix(Color32::TRANSPARENT, p.control, t), p.text),
+            Kind::Danger => (mix(p.control, p.control_hover, t), p.danger),
+        };
+        let fade = if self.enabled { 1.0 } else { 0.4 };
+        let body = pressed_rect(ui, &response, rect);
+        let radius = CornerRadius::same(if self.height >= 38.0 { 10 } else { 8 });
+        let painter = ui.painter();
+        painter.rect_filled(body, radius, fill.gamma_multiply(fade));
+        let content_w = galley.size().x + icon_w;
+        let mut x = body.center().x - content_w / 2.0;
+        if let Some(icon) = self.icon {
+            let r = Rect::from_min_size(pos2(x, body.center().y - 7.0), Vec2::splat(14.0));
+            paint_icon(painter, r, icon, 13.0, text_color.gamma_multiply(fade));
+            x += icon_w;
+        }
+        painter.galley(pos2(x, body.center().y - galley.size().y / 2.0), galley, text_color.gamma_multiply(fade));
+        if self.enabled {
+            response.clone().on_hover_cursor(CursorIcon::PointingHand);
+        }
+        response
+    }
+}
+
+/// Square button holding just an icon.
+pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
+    icon_button_sized(ui, icon, tip, 30.0, false)
+}
+
+pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, filled: bool) -> Response {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let t = hover_t(ui, &response);
+        let base = if filled { p.control } else { Color32::TRANSPARENT };
+        let hover = if filled { p.control_hover } else { p.control };
+        let body = pressed_rect(ui, &response, rect);
+        ui.painter().rect_filled(body, CornerRadius::same(8), mix(base, hover, t));
+        paint_icon(ui.painter(), body, icon, (size * 0.47).min(16.0), mix(p.text2, p.text, t));
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() { response } else { response.on_hover_text(tip) }
+}
+
+/// Selectable pill used for presets and crop ratios.
+pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let p = Palette::of(ui);
+    let font = if selected { theme::bold(13.0) } else { theme::font(13.0) };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    // Reserve the width of the bold label so chips don't jump when selected.
+    let widest = ui.painter().layout_no_wrap(text.to_owned(), theme::bold(13.0), Color32::PLACEHOLDER).size().x;
+    let (rect, response) = ui.allocate_exact_size(vec2(widest.max(galley.size().x) + 22.0, 28.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover = hover_t(ui, &response);
+        let on = ui.ctx().animate_bool_with_time(response.id.with("on"), selected, 0.14);
+        let fill = mix(mix(p.control, p.control_hover, hover), p.accent, on);
+        let color = mix(p.text, p.on_accent, on);
+        let body = pressed_rect(ui, &response, rect);
+        ui.painter().rect_filled(body, CornerRadius::same(14), fill);
+        ui.painter().galley(body.center() - galley.size() / 2.0, galley, color);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Segmented control. Returns true when the selection changed.
+pub fn segmented(ui: &mut Ui, id_salt: &str, labels: &[&str], selected: &mut usize) -> bool {
+    let p = Palette::of(ui);
+    let id = ui.make_persistent_id(id_salt);
+    let height = 30.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let n = labels.len().max(1) as f32;
+    let inner = rect.shrink(2.0);
+    let seg_w = inner.width() / n;
+    let mut changed = false;
+
+    ui.painter().rect_filled(rect, CornerRadius::same(8), p.control);
+    let target = inner.left() + seg_w * *selected as f32;
+    // Don't animate from x=0 on the first frame.
+    let first = ui.ctx().data_mut(|d| !std::mem::replace(d.get_temp_mut_or_default::<bool>(id), true));
+    let x = if first {
+        ui.ctx().animate_value_with_time(id.with("x"), target, 0.0)
+    } else {
+        ui.ctx().animate_value_with_time(id.with("x"), target, 0.16)
+    };
+    let thumb = Rect::from_min_size(pos2(x, inner.top()), vec2(seg_w, inner.height()));
+    let thumb_fill = if p.dark { Color32::from_rgb(99, 99, 104) } else { Color32::WHITE };
+    ui.painter().rect_filled(thumb.translate(vec2(0.0, 1.0)), CornerRadius::same(6), Color32::from_black_alpha(22));
+    ui.painter().rect_filled(thumb, CornerRadius::same(6), thumb_fill);
+
+    for (i, label) in labels.iter().enumerate() {
+        let seg = Rect::from_min_size(pos2(inner.left() + seg_w * i as f32, inner.top()), vec2(seg_w, inner.height()));
+        let response = ui.interact(seg, id.with(i), Sense::click());
+        if response.clicked() && *selected != i {
+            *selected = i;
+            changed = true;
+        }
+        let active = *selected == i;
+        let color = if active { p.text } else { mix(p.text2, p.text, hover_t(ui, &response)) };
+        let font = if active { theme::bold(12.5) } else { theme::font(12.5) };
+        ui.painter().text(seg.center(), Align2::CENTER_CENTER, label, font, color);
+        response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    changed
+}
+
+/// iOS-style switch.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let p = Palette::of(ui);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_with_time(response.id.with("on"), *on, 0.16);
+        let off = if p.dark { p.control_hover } else { Color32::from_rgb(208, 208, 214) };
+        ui.painter().rect_filled(rect, CornerRadius::same(11), mix(off, p.accent, t));
+        let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
+        ui.painter().circle_filled(pos2(x, rect.center().y + 0.5), 9.0, Color32::from_black_alpha(28));
+        ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A label on the left and a switch on the right; the whole row toggles.
+pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
+    let before = *on;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let width = ui.available_width();
+        let text = ui.add(
+            egui::Label::new(egui::RichText::new(label).size(theme::BODY))
+                .truncate()
+                .sense(Sense::click()),
+        );
+        if text.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            *on = !*on;
+        }
+        let used = width - ui.available_width();
+        ui.add_space((width - used - 36.0 - 8.0).max(0.0));
+        toggle(ui, on);
+    });
+    before != *on
+}
+
+/// Slim slider for whole numbers. Returns true while the value changes.
+pub fn slider(ui: &mut Ui, value: &mut u8, min: u8, max: u8) -> bool {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 16.0, 4.0));
+    let mut changed = false;
+    if let Some(pos) = response.interact_pointer_pos() {
+        let t = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let new = (min as f32 + t * (max - min) as f32).round() as u8;
+        if new != *value {
+            *value = new;
+            changed = true;
+        }
+    }
+    if ui.is_rect_visible(rect) {
+        let t = (*value - min) as f32 / (max - min).max(1) as f32;
+        let x = track.left() + t * track.width();
+        let painter = ui.painter();
+        painter.rect_filled(track, CornerRadius::same(2), p.control_hover);
+        painter.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), CornerRadius::same(2), p.accent);
+        let grow = ui.ctx().animate_bool_with_time(response.id.with("grab"), response.dragged(), 0.1);
+        let r = 8.0 + grow;
+        painter.circle_filled(pos2(x, rect.center().y + 1.0), r, Color32::from_black_alpha(40));
+        painter.circle_filled(pos2(x, rect.center().y), r, Color32::WHITE);
+        painter.circle_stroke(pos2(x, rect.center().y), r, Stroke::new(0.5, Color32::from_black_alpha(40)));
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand);
+    changed
+}
+
+/// Text field for a whole number; empty means zero ("auto").
+pub fn number_field(ui: &mut Ui, id_salt: impl egui::AsIdSalt, value: &mut u32, width: f32, hint: &str, max: u32) -> Response {
+    let id = ui.make_persistent_id(id_salt);
+    let shown = if *value == 0 { String::new() } else { value.to_string() };
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("edit"))
+            .desired_width(width)
+            .hint_text(hint)
+            .margin(egui::Margin::symmetric(8, 6))
+            .align(Align2::CENTER_CENTER),
+    );
+    if response.changed() {
+        text.retain(|c| c.is_ascii_digit());
+        text.truncate(6);
+        *value = text.parse::<u32>().unwrap_or(0).min(max);
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    response
+}
+
+pub fn text_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(width)
+            .hint_text(hint)
+            .margin(egui::Margin::symmetric(8, 6)),
+    )
+}
+
+/// Small uppercase-free section heading.
+pub fn section(ui: &mut Ui, text: &str) {
+    let p = Palette::of(ui);
+    ui.label(egui::RichText::new(text).font(theme::bold(12.5)).color(p.text2));
+}
+
+pub fn caption(ui: &mut Ui, text: &str) {
+    let p = Palette::of(ui);
+    ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SMALL).color(p.text2)).wrap());
+}
+
+/// Text that behaves like a link.
+pub fn link(ui: &mut Ui, text: &str) -> Response {
+    let color = Palette::of(ui).accent;
+    link_colored(ui, text, color)
+}
+
+pub fn link_colored(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let response =
+        ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SMALL).color(color)).sense(Sense::click()));
+    if response.hovered() {
+        let y = response.rect.bottom() - 1.0;
+        ui.painter().line_segment(
+            [pos2(response.rect.left(), y), pos2(response.rect.right(), y)],
+            Stroke::new(1.0, color),
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn hairline(ui: &mut Ui) {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.line);
+}
+
+/// Dashed rounded rectangle (drop zone outline).
+pub fn dashed_rect(painter: &Painter, rect: Rect, radius: f32, stroke: Stroke) {
+    let mut points = Vec::new();
+    let corners = [
+        (rect.right() - radius, rect.top() + radius, -0.25),
+        (rect.right() - radius, rect.bottom() - radius, 0.0),
+        (rect.left() + radius, rect.bottom() - radius, 0.25),
+        (rect.left() + radius, rect.top() + radius, 0.5),
+    ];
+    for (cx, cy, start) in corners {
+        for i in 0..=8 {
+            let a = (start + 0.25 * i as f32 / 8.0) * std::f32::consts::TAU;
+            points.push(pos2(cx + radius * a.cos(), cy + radius * a.sin()));
+        }
+    }
+    points.push(points[0]);
+    painter.extend(egui::Shape::dashed_line(&points, stroke, 7.0, 6.0));
+}
