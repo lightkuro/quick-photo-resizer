@@ -84,7 +84,7 @@ pub fn message(title: &str, text: &str, error: bool) {
 #[cfg(windows)]
 mod imp {
     use super::MenuEntry;
-    use crate::core::pipeline::EXTENSIONS;
+    use crate::core::pipeline::all_extensions;
     use anyhow::{Context, Result};
     use std::path::Path;
     use winreg::enums::HKEY_CURRENT_USER;
@@ -95,8 +95,7 @@ mod imp {
     const SHARED: &str = "Software\\QuickPhotoResizer\\Menu";
 
     fn parents() -> Vec<String> {
-        let mut keys: Vec<String> = EXTENSIONS
-            .iter()
+        let mut keys: Vec<String> = all_extensions()
             .map(|ext| format!("Software\\Classes\\SystemFileAssociations\\.{ext}\\shell\\{VERB}"))
             .collect();
         keys.push(format!("Software\\Classes\\Directory\\shell\\{VERB}"));

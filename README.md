@@ -4,16 +4,29 @@ A small, fast Windows app for resizing and cropping photos. One standalone
 `.exe`, no installer, no console window.
 
 - **Bulk resize** photos or whole folders (drag and drop, or pick them).
-- **Exact pixel sizes**: fit inside a box, crop to an exact size, stretch, or scale by percent.
+- **Exact pixel sizes**: fit inside a box, or hit an exact size by cropping, stretching or adding bars; or scale by percent.
 - **Lightweight crop** with fixed shapes (1:1, 4:3, 16:9, your presets), exact
   pixel entry, rotate and flip.
 - **Presets** you can add, edit and reorder.
 - **Right-click menu** in File Explorer: *Resize…*, *Crop…* and up to four
   pinned presets that run instantly without opening a window.
-- Convert between JPEG, PNG and WebP, set quality, cap the file size, keep or
-  strip photo details (EXIF), and choose where and how results are named.
+- Convert between JPEG, PNG, WebP, AVIF and more, set quality, cap the file
+  size, keep or strip photo details (EXIF), and choose where and how results
+  are named.
 
-Reads JPEG, PNG, WebP, GIF, BMP and TIFF. HEIC is not supported.
+### File formats
+
+| | Formats |
+| --- | --- |
+| Opens | JPEG, PNG, WebP, **HEIC/HEIF** (iPhone), AVIF, JPEG XL, GIF, BMP, TIFF, TGA, QOI, ICO, PNM, DDS, HDR, EXR, farbfeld |
+| Opens through Windows codecs | Camera RAW (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF, PEF, SRW) and JPEG XR, when Windows has a codec for them. RAW needs the free *Raw Image Extension* from the Microsoft Store. |
+| Saves | Same as original, JPEG, PNG, WebP, AVIF, TIFF, BMP, GIF |
+
+With "Same as original", formats the app can only open (HEIC, JPEG XL, RAW,
+…) are saved as JPEG, or PNG when they have transparency. HEIC, AVIF and
+JPEG XL decoding is built in and needs nothing installed. The Windows codec
+path (RAW, and a second attempt for any file the built-in decoders reject)
+has not been tested on a real PC yet.
 
 ## Install
 
@@ -35,12 +48,13 @@ the option off and on again.
 ## Using it
 
 1. Drop photos or a folder on the window.
-2. Pick a size: a preset chip, or **Custom** to type exact pixels.
+2. Pick a size from the preset menu, or just type the pixels you want.
 3. Press **Resize**.
 
 Click any photo to crop, rotate or flip it first. Everything less common
 (file size limit, EXIF, where files are saved) is under **More options** and
-**⋯ → Settings**.
+**⋯ → Settings**. Rest the pointer on any setting for three seconds for an
+explanation.
 
 ### Size modes
 
@@ -49,7 +63,8 @@ Click any photo to crop, rotate or flip it first. Everything less common
 | Fit | Fits inside the box, keeps proportions. Leave one side empty to set only width or height. |
 | Crop | Exactly the size you typed; edges are trimmed from the centre. |
 | Stretch | Exactly the size you typed; proportions may change. |
-| Percent | Scales by a percentage. |
+| Bars | Exactly the size you typed; the whole photo is kept and the empty space is filled with black, white or transparent bars. |
+| Percent | Scales by a percentage (the **px / %** switch). |
 | Crop to shape *(presets)* | Trims to a ratio such as 16:9 without scaling. |
 | Keep original size *(presets)* | No resizing: useful to only convert or compress. |
 
@@ -109,7 +124,9 @@ either way.
 
 ## Building
 
-Requires [Rust](https://rustup.rs).
+Requires [Rust](https://rustup.rs) 1.98 or newer and [NASM](https://nasm.us)
+on the `PATH` (the AVIF decoder assembles its fast paths with it;
+`winget install NASM.NASM` on Windows).
 
 ```
 cargo build --release          # target\release\quick-photo-resizer.exe
@@ -137,3 +154,12 @@ right-click menu is Windows only.
 | `src/instance.rs` | Single-window hand-off when Explorer starts several copies. |
 | `shellext/`, `packaging/win11/` | Optional Windows 11 menu. |
 | `tools/make_icon.py` | Regenerates the icon files. |
+
+## License
+
+[AGPL-3.0](LICENSE). The app is under this licence because the built-in HEIC
+decoder ([`heic`](https://crates.io/crates/heic)) is.
+
+HEIC uses the HEVC video codec, which may be covered by patents in some
+countries regardless of the software licence. That is not a concern for
+personal use; check before redistributing the app commercially.

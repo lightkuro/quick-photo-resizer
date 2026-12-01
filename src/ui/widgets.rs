@@ -136,14 +136,25 @@ pub fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32)
     ui.painter().layout_job(job)
 }
 
+/// Roughly cubic-bezier(0.23, 1, 0.32, 1): a fast start and a long, soft
+/// landing. Used for anything that appears or responds to a press.
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5)
+}
+
+/// Eased 0..1 value following `on`.
+pub fn animate(ctx: &egui::Context, id: egui::Id, on: bool, seconds: f32) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, on, seconds, ease_out)
+}
+
 fn hover_t(ui: &Ui, response: &Response) -> f32 {
     ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12)
 }
 
-/// Buttons shrink a touch while held, which makes clicks feel physical.
+/// Pressable things shrink to 97% while held, which makes clicks feel physical.
 fn pressed_rect(ui: &Ui, response: &Response, rect: Rect) -> Rect {
-    let t = ui.ctx().animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.08);
-    rect.shrink(t * 1.2)
+    let t = animate(ui.ctx(), response.id.with("press"), response.is_pointer_button_down_on(), 0.12);
+    Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.03 * t))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -280,12 +291,21 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Segmented control. Returns true when the selection changed.
-pub fn segmented(ui: &mut Ui, id_salt: &str, labels: &[&str], selected: &mut usize) -> bool {
+/// Segmented control with an optional fixed width and a hover explanation per
+/// segment. Returns true when the selection changed.
+pub fn segmented_with(
+    ui: &mut Ui,
+    id_salt: &str,
+    labels: &[&str],
+    tips: &[&str],
+    selected: &mut usize,
+    width: Option<f32>,
+) -> bool {
     let p = Palette::of(ui);
     let id = ui.make_persistent_id(id_salt);
     let height = 30.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let width = width.unwrap_or_else(|| ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let n = labels.len().max(1) as f32;
     let inner = rect.shrink(2.0);
     let seg_w = inner.width() / n;
@@ -316,49 +336,199 @@ pub fn segmented(ui: &mut Ui, id_salt: &str, labels: &[&str], selected: &mut usi
         let color = if active { p.text } else { mix(p.text2, p.text, hover_t(ui, &response)) };
         let font = if active { theme::bold(12.5) } else { theme::font(12.5) };
         ui.painter().text(seg.center(), Align2::CENTER_CENTER, label, font, color);
-        response.on_hover_cursor(CursorIcon::PointingHand);
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        if let Some(text) = tips.get(i) {
+            tip_anchored(response, text, egui::RectAlign::LEFT_START, rect);
+        }
     }
     changed
 }
 
-/// iOS-style switch.
-pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+/// Checkbox with its label. The whole row is the click target.
+pub fn check_row(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let p = Palette::of(ui);
-    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
+    let width = ui.available_width();
+    let galley = elided(ui, label, theme::font(theme::BODY), p.text, width - 28.0);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     if ui.is_rect_visible(rect) {
-        let t = ui.ctx().animate_bool_with_time(response.id.with("on"), *on, 0.16);
-        let off = if p.dark { p.control_hover } else { Color32::from_rgb(208, 208, 214) };
-        ui.painter().rect_filled(rect, CornerRadius::same(11), mix(off, p.accent, t));
-        let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-        ui.painter().circle_filled(pos2(x, rect.center().y + 0.5), 9.0, Color32::from_black_alpha(28));
-        ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+        let t = animate(ui.ctx(), response.id.with("on"), *on, 0.16);
+        let hover = hover_t(ui, &response);
+        let square = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(18.0));
+        let square = pressed_rect(ui, &response, square);
+        let painter = ui.painter();
+        let empty = mix(p.bg, p.control, hover);
+        painter.rect_filled(square, CornerRadius::same(5), mix(empty, p.accent, t));
+        let outline = mix(mix(p.text3, p.text2, hover), p.accent, t);
+        painter.rect_stroke(square, CornerRadius::same(5), Stroke::new(1.2, outline), StrokeKind::Inside);
+        if t > 0.0 {
+            // The tick draws itself in from left to right.
+            let at = |x: f32, y: f32| square.min + vec2(x * square.width(), y * square.height());
+            let (a, b, c) = (at(0.25, 0.52), at(0.43, 0.70), at(0.76, 0.31));
+            let (first, second) = ((b - a).length(), (c - b).length());
+            let drawn = t * (first + second);
+            let mut points = vec![a];
+            if drawn <= first {
+                points.push(a + (b - a) * (drawn / first));
+            } else {
+                points.push(b);
+                points.push(b + (c - b) * ((drawn - first) / second));
+            }
+            painter.line(points, Stroke::new(1.8, p.on_accent));
+        }
+        painter.galley(pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A label on the left and a switch on the right; the whole row toggles.
-pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
-    let before = *on;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let width = ui.available_width();
-        let text = ui.add(
-            egui::Label::new(egui::RichText::new(label).size(theme::BODY))
-                .truncate()
-                .sense(Sense::click()),
-        );
-        if text.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            *on = !*on;
+// ---- tooltips -------------------------------------------------------------
+
+/// How long the pointer must rest before an explanation appears.
+const TIP_DELAY: f64 = 3.0;
+/// After one explanation was shown, the next ones appear at once for this long.
+const TIP_WARM: f64 = 1.2;
+
+#[derive(Clone, Copy, Default)]
+struct TipState {
+    hovered: Option<(egui::Id, f64)>,
+    last_shown: f64,
+}
+
+/// Explain a control after the pointer has rested on it for three seconds.
+/// Once one explanation is open, moving to a neighbour shows its explanation
+/// immediately instead of making the user wait again.
+pub fn tip(response: Response, text: &str) -> Response {
+    tip_at(response, text, egui::RectAlign::LEFT_START)
+}
+
+/// Like [`tip`], preferring a particular side of the control. The explanation
+/// goes beside the control rather than over its neighbours.
+pub fn tip_at(response: Response, text: &str, side: egui::RectAlign) -> Response {
+    let anchor = response.rect;
+    tip_anchored(response, text, side, anchor)
+}
+
+/// Like [`tip_at`], positioned against `anchor` instead of the hovered
+/// control itself (e.g. the whole segmented control rather than one segment).
+fn tip_anchored(response: Response, text: &str, side: egui::RectAlign, anchor: Rect) -> Response {
+    let ctx = response.ctx.clone();
+    let store = egui::Id::unique("delayed-tips");
+    let mut state = ctx.data(|d| d.get_temp::<TipState>(store)).unwrap_or_default();
+    let now = ctx.input(|i| i.time);
+    let resting = response.hovered() && !ctx.input(|i| i.pointer.any_down());
+    if resting {
+        let since = match state.hovered {
+            Some((id, since)) if id == response.id => since,
+            _ => now,
+        };
+        state.hovered = Some((response.id, since));
+        let warm = state.last_shown > 0.0 && now - state.last_shown < TIP_WARM;
+        if warm || now - since >= TIP_DELAY {
+            state.last_shown = now;
+            let p = Palette::new(ctx.theme() == egui::Theme::Dark);
+            use egui::RectAlign;
+            let fallbacks = [RectAlign::LEFT_START, RectAlign::RIGHT_START, RectAlign::TOP_START, RectAlign::BOTTOM_START];
+            let mut tooltip =
+                egui::Tooltip::always_open(ctx.clone(), response.layer_id, response.id, anchor).gap(10.0).width(240.0);
+            tooltip.popup = tooltip.popup.align(side).align_alternatives(&fallbacks);
+            tooltip.show(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SMALL).color(p.text)).wrap());
+            });
+            // Keeps `last_shown` fresh while the pointer stays put.
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(TIP_DELAY - (now - since) + 0.02));
         }
-        let used = width - ui.available_width();
-        ui.add_space((width - used - 36.0 - 8.0).max(0.0));
-        toggle(ui, on);
-    });
-    before != *on
+    } else if matches!(state.hovered, Some((id, _)) if id == response.id) {
+        state.hovered = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(store, state));
+    response
+}
+
+// ---- pop-up menus ---------------------------------------------------------
+
+/// A button that shows the current choice and opens a menu of alternatives.
+pub fn popup_button(ui: &mut Ui, title: &str, detail: &str) -> Response {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let t = hover_t(ui, &response);
+        let body = pressed_rect(ui, &response, rect);
+        ui.painter().rect_filled(body, CornerRadius::same(8), mix(p.control, p.control_hover, t));
+        let chevron = Rect::from_center_size(pos2(body.right() - 15.0, body.center().y), Vec2::splat(14.0));
+        paint_icon(ui.painter(), chevron, Icon::ChevronDown, 12.0, p.text2);
+        let room = body.width() - 12.0 - 30.0;
+        let detail = elided(ui, detail, theme::font(theme::SMALL), p.text2, room * 0.55);
+        let detail_width = detail.size().x;
+        let title = elided(ui, title, theme::font(theme::BODY), p.text, room - detail_width - 10.0);
+        ui.painter().galley(pos2(body.left() + 12.0, body.center().y - title.size().y / 2.0), title, p.text);
+        ui.painter().galley(
+            pos2(body.right() - 30.0 - detail_width, body.center().y - detail.size().y / 2.0),
+            detail,
+            p.text2,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The menu belonging to `button`. It fades in over 150 ms and closes at once.
+pub fn popup_menu<R>(ui: &Ui, button: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let p = Palette::of(ui);
+    let id = egui::Popup::default_response_id(button);
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let t = animate(ui.ctx(), id.with("fade"), open, 0.15);
+    let frame = egui::Frame::popup(ui.style())
+        .fill(p.raised)
+        .stroke(Stroke::new(1.0, p.line))
+        .inner_margin(5)
+        .multiply_with_opacity(t);
+    egui::Popup::menu(button)
+        .width(width.max(button.rect.width()))
+        .gap(5.0)
+        .frame(frame)
+        .show(|ui| {
+            ui.set_opacity(t);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            add(ui)
+        })
+        .map(|inner| inner.inner)
+}
+
+/// One line of a pop-up menu, with a tick when it is the current choice.
+pub fn menu_row(ui: &mut Ui, label: &str, detail: &str, selected: bool) -> Response {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        // No hover animation: menus are scanned quickly and should track the pointer exactly.
+        if response.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), p.control);
+        }
+        if selected {
+            let tick = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), Vec2::splat(12.0));
+            paint_icon(ui.painter(), tick, Icon::Check, 11.0, p.accent);
+        }
+        let detail = elided(ui, detail, theme::font(theme::SMALL), p.text2, rect.width() * 0.5);
+        let detail_width = detail.size().x;
+        let font = if selected { theme::bold(theme::BODY) } else { theme::font(theme::BODY) };
+        let label = elided(ui, label, font, p.text, rect.width() - 28.0 - detail_width - 20.0);
+        ui.painter().galley(pos2(rect.left() + 28.0, rect.center().y - label.size().y / 2.0), label, p.text);
+        ui.painter().galley(
+            pos2(rect.right() - 10.0 - detail_width, rect.center().y - detail.size().y / 2.0),
+            detail,
+            p.text2,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn menu_separator(ui: &mut Ui) {
+    ui.add_space(4.0);
+    hairline(ui);
+    ui.add_space(4.0);
 }
 
 /// Slim slider for whole numbers. Returns true while the value changes.

@@ -12,24 +12,35 @@ const MODES: &[(ResizeMode, &str)] = &[
     (ResizeMode::Fit, "Fit inside"),
     (ResizeMode::Fill, "Crop to exact size"),
     (ResizeMode::Stretch, "Stretch to exact size"),
+    (ResizeMode::Pad, "Exact size with bars"),
     (ResizeMode::Ratio, "Crop to shape"),
     (ResizeMode::Percent, "Scale by percent"),
     (ResizeMode::Original, "Keep original size"),
 ];
 
+/// Identifier that drives the sheet fade; the app resets it while no sheet is open.
+pub fn sheet_fade_id() -> egui::Id {
+    egui::Id::unique("sheet-fade")
+}
+
 fn sheet<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let p = Palette::new(ctx.theme() == egui::Theme::Dark);
+    // Sheets are occasional, so they get a short entrance; closing is immediate.
+    let t = widgets::animate(ctx, sheet_fade_id(), true, 0.2);
     let frame = egui::Frame::new()
         .fill(p.raised)
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(14)
         .shadow(ctx.style_of(ctx.theme()).visuals.window_shadow)
-        .inner_margin(22);
+        .inner_margin(22)
+        .multiply_with_opacity(t);
+    let backdrop = if p.dark { 150.0 } else { 70.0 };
     let response = egui::Modal::new(egui::Id::unique(id))
         .frame(frame)
-        .backdrop_color(egui::Color32::from_black_alpha(if p.dark { 150 } else { 70 }))
+        .backdrop_color(egui::Color32::from_black_alpha((backdrop * t) as u8))
         .show(ctx, |ui| {
             ui.set_width(width);
+            ui.set_opacity(t);
             ui.spacing_mut().item_spacing.y = 8.0;
             add(ui)
         });
@@ -37,10 +48,10 @@ fn sheet<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)
     (response.inner, close)
 }
 
-/// Label on the left, control on the right.
-fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+/// Label on the left, control on the right. Resting on the label explains the setting.
+fn row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 30.0), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(150.0, 32.0), egui::Sense::hover());
         ui.painter().text(
             rect.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -48,21 +59,30 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
             theme::font(theme::BODY),
             Palette::of(ui).text,
         );
+        if !help.is_empty() {
+            widgets::tip(response, help);
+        }
         add(ui);
     });
 }
 
-fn combo<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) -> bool {
+/// Pop-up choice between a few named options.
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], help: &str) -> bool {
     let current = options.iter().find(|(v, _)| v == value).map(|(_, l)| *l).unwrap_or("");
     let before = *value;
-    let width = ui.available_width();
-    egui::ComboBox::from_id_salt(id).selected_text(current).width(width).show_ui(ui, |ui| {
+    let button = widgets::popup_button(ui, current, "");
+    widgets::popup_menu(ui, &button, 0.0, |ui| {
         for (option, label) in options {
-            ui.selectable_value(value, *option, *label);
+            if widgets::menu_row(ui, label, "", *value == *option).clicked() {
+                *value = *option;
+            }
         }
     });
-    let changed = *value != before;
-    changed
+    if !help.is_empty() {
+        // The sheet's right-hand column: explain on the outside edge.
+        widgets::tip_at(button, help, egui::RectAlign::RIGHT_START);
+    }
+    *value != before
 }
 
 // ---------------------------------------------------------------------------
@@ -110,11 +130,11 @@ impl PresetsDialog {
                                 name.request_focus();
                                 self.focus_name = false;
                             }
-                            combo(ui, "preset-mode", &mut preset.spec.mode, MODES);
+                            choice(ui, &mut preset.spec.mode, MODES, "");
                             spec_fields(ui, &mut preset.spec, "preset");
                             let can_pin = preset.pinned || pinned < MAX_PINNED;
                             ui.add_enabled_ui(can_pin, |ui| {
-                                widgets::toggle_row(ui, "Show in right-click menu", &mut preset.pinned);
+                                widgets::check_row(ui, "Show in right-click menu", &mut preset.pinned);
                             });
                             if !can_pin {
                                 widgets::caption(ui, "The menu is full. Turn this off for another preset first.");
@@ -278,6 +298,7 @@ pub fn mode_help(spec: &ResizeSpec) -> String {
         },
         ResizeMode::Fill if w > 0 && h > 0 => format!("Every photo comes out exactly {w} × {h} px. Edges are cropped to fit."),
         ResizeMode::Stretch if w > 0 && h > 0 => format!("Every photo comes out exactly {w} × {h} px. May look squashed."),
+        ResizeMode::Pad if w > 0 && h > 0 => format!("Every photo comes out exactly {w} × {h} px. Nothing is cropped; empty space becomes bars."),
         ResizeMode::Ratio if w > 0 && h > 0 => format!("Crops photos to a {w}:{h} shape at full quality."),
         ResizeMode::Percent => format!("Scales photos to {}% of their size.", crate::core::config::trim_float(spec.percent)),
         _ => "Enter both a width and a height.".into(),
@@ -301,10 +322,9 @@ impl SettingsDialog {
             ui.add_space(6.0);
 
             widgets::section(ui, "Saving");
-            row(ui, "Single photos", |ui| {
-                combo(
+            row(ui, "Single photos", "Where the result goes when you add photos one by one.", |ui| {
+                choice(
                     ui,
-                    "file-out",
                     &mut s.file_output,
                     &[
                         (FileOutput::Suffix, "Next to the original"),
@@ -312,12 +332,12 @@ impl SettingsDialog {
                         (FileOutput::Custom, "In a folder I choose"),
                         (FileOutput::Overwrite, "Replace the original"),
                     ],
+                    "“Next to the original” adds the size to the name, e.g. IMG_2041_1920x1280.jpg, so nothing is overwritten.",
                 );
             });
-            row(ui, "Folders", |ui| {
-                combo(
+            row(ui, "Folders", "Where results go when you add a whole folder.", |ui| {
+                choice(
                     ui,
-                    "folder-out",
                     &mut s.folder_output,
                     &[
                         (FolderOutput::Sibling, "In a new folder beside it"),
@@ -325,10 +345,11 @@ impl SettingsDialog {
                         (FolderOutput::Custom, "In a folder I choose"),
                         (FolderOutput::Overwrite, "Replace the originals"),
                     ],
+                    "“A new folder beside it” turns Trip into Trip_resized and keeps every file name and subfolder as it was.",
                 );
             });
             if s.file_output == FileOutput::Custom || s.folder_output == FolderOutput::Custom {
-                row(ui, "Folder", |ui| {
+                row(ui, "Folder", "The folder used by “In a folder I choose”.", |ui| {
                     let label = match &s.custom_folder {
                         Some(path) => path.display().to_string(),
                         None => "Not chosen yet".into(),
@@ -344,38 +365,52 @@ impl SettingsDialog {
                 });
             }
             if s.folder_output == FolderOutput::Sibling {
-                row(ui, "New folder ending", |ui| {
+                row(ui, "New folder ending", "Added to the folder's name: Trip becomes Trip_resized.", |ui| {
                     widgets::text_field(ui, &mut s.folder_suffix, ui.available_width(), "_resized");
                 });
             }
             if s.file_output == FileOutput::Subfolder || s.folder_output == FolderOutput::Subfolder {
-                row(ui, "Subfolder name", |ui| {
+                row(ui, "Subfolder name", "The name of the subfolder that results are saved in.", |ui| {
                     widgets::text_field(ui, &mut s.subfolder_name, ui.available_width(), "Resized");
                 });
             }
-            row(ui, "File name", |ui| {
-                widgets::text_field(ui, &mut s.name_pattern, ui.available_width(), "{name}_{w}x{h}");
-            });
+            row(
+                ui,
+                "File name",
+                "How saved photos are named. {name} is the original name, {w} and {h} the new size in pixels, {preset} the preset's name.",
+                |ui| {
+                    widgets::text_field(ui, &mut s.name_pattern, ui.available_width(), "{name}_{w}x{h}");
+                },
+            );
             ui.horizontal(|ui| {
                 ui.add_space(158.0);
                 ui.vertical(|ui| {
-                    let sample = crate::core::output::apply_pattern(&s.name_pattern, "IMG_2041", 1920, 1280, "Large");
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    let sample = crate::core::output::apply_pattern(&s.name_pattern, "IMG_2041", 1920, 1280, "Large");
                     widgets::caption(ui, &format!("Example: {sample}.jpg"));
-                    widgets::caption(ui, "You can use {name}, {w}, {h} and {preset}.");
                 });
             });
-            row(ui, "If a file exists", |ui| {
-                combo(
+            row(ui, "If a file exists", "What to do when a file with the new name is already there.", |ui| {
+                choice(
                     ui,
-                    "conflict",
                     &mut s.conflict,
                     &[(Conflict::KeepBoth, "Keep both"), (Conflict::Replace, "Replace it"), (Conflict::Skip, "Skip the photo")],
+                    "“Keep both” adds (2), (3)… to the new file's name.",
                 );
             });
-            widgets::toggle_row(ui, "Use the file name pattern inside folders too", &mut s.rename_in_folders);
-            widgets::toggle_row(ui, "Include subfolders when adding a folder", &mut s.include_subfolders);
-            widgets::toggle_row(ui, "Show the folder when finished", &mut s.open_when_done);
+            ui.add_space(2.0);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let pattern = widgets::check_row(ui, "Use the file name pattern inside folders too", &mut s.rename_in_folders);
+                widgets::tip(
+                    pattern,
+                    "Photos saved into a separate folder normally keep their original names. Turn this on to add the size to those names as well.",
+                );
+                let subfolders = widgets::check_row(ui, "Include subfolders when adding a folder", &mut s.include_subfolders);
+                widgets::tip(subfolders, "Also picks up photos in folders inside the folder you add. Applies the next time you add a folder.");
+                let reveal = widgets::check_row(ui, "Show the folder when finished", &mut s.open_when_done);
+                widgets::tip(reveal, "Opens File Explorer on the saved photos as soon as a resize completes.");
+            });
             if s.file_output == FileOutput::Overwrite || s.folder_output == FolderOutput::Overwrite {
                 ui.label(
                     egui::RichText::new("Replaced originals can't be recovered.")
@@ -387,12 +422,14 @@ impl SettingsDialog {
             ui.add_space(8.0);
             widgets::section(ui, "File Explorer");
             if shell::supported() {
-                if widgets::toggle_row(ui, "Show “Quick Resize” when right-clicking photos", &mut s.context_menu) {
+                let menu = widgets::check_row(ui, "Show “Quick Resize” when right-clicking photos", &mut s.context_menu);
+                if menu.changed() {
                     self.shell_error = None;
                 }
-                widgets::caption(
-                    ui,
-                    "Adds Crop and your pinned presets. On Windows 11 it appears under “Show more options”.",
+                widgets::tip(
+                    menu,
+                    "Adds Resize…, Crop… and your pinned presets to the right-click menu of photos and folders. \
+                     On Windows 11 it is under “Show more options”. Only your user account is changed.",
                 );
             } else {
                 widgets::caption(ui, "The right-click menu is available on Windows.");
@@ -408,7 +445,8 @@ impl SettingsDialog {
                 ThemeChoice::Light => 1,
                 ThemeChoice::Dark => 2,
             };
-            if widgets::segmented(ui, "theme", &["Automatic", "Light", "Dark"], &mut index) {
+            let tips = ["Follows the Windows light or dark setting.", "Always light.", "Always dark."];
+            if widgets::segmented_with(ui, "theme", &["Automatic", "Light", "Dark"], &tips, &mut index, None) {
                 s.theme = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark][index];
             }
 

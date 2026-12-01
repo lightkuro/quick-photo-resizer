@@ -17,6 +17,9 @@ pub enum ResizeMode {
     Fill,
     /// Scale to exactly `width` x `height`, ignoring proportions.
     Stretch,
+    /// Fit inside `width` x `height`, then fill the rest with bars so the
+    /// result is exactly that size.
+    Pad,
     /// Centre-crop to the `width`:`height` ratio without scaling.
     Ratio,
     /// Scale by `percent`.
@@ -60,7 +63,7 @@ impl ResizeSpec {
         match self.mode {
             ResizeMode::Original => true,
             ResizeMode::Fit => self.width > 0 || self.height > 0,
-            ResizeMode::Fill | ResizeMode::Stretch | ResizeMode::Ratio => {
+            ResizeMode::Fill | ResizeMode::Stretch | ResizeMode::Pad | ResizeMode::Ratio => {
                 self.width > 0 && self.height > 0
             }
             ResizeMode::Percent => self.percent > 0.0,
@@ -79,7 +82,26 @@ impl ResizeSpec {
             },
             ResizeMode::Fill => format!("Crop to {} × {}", self.width, self.height),
             ResizeMode::Stretch => format!("Stretch to {} × {}", self.width, self.height),
+            ResizeMode::Pad => format!("{} × {} with bars", self.width, self.height),
             ResizeMode::Ratio => format!("Crop to {}:{}", self.width, self.height),
+            ResizeMode::Percent => format!("{}%", trim_float(self.percent)),
+        }
+    }
+}
+
+impl ResizeSpec {
+    /// Compact form for menus, e.g. "1920 px" or "1080 × 1080".
+    pub fn short(&self) -> String {
+        match self.mode {
+            ResizeMode::Original => "Original".into(),
+            ResizeMode::Fit => match (self.width, self.height) {
+                (w, 0) => format!("{w} wide"),
+                (0, h) => format!("{h} tall"),
+                (w, h) if w == h => format!("{w} px"),
+                (w, h) => format!("{w} × {h}"),
+            },
+            ResizeMode::Fill | ResizeMode::Stretch | ResizeMode::Pad => format!("{} × {}", self.width, self.height),
+            ResizeMode::Ratio => format!("{}:{}", self.width, self.height),
             ResizeMode::Percent => format!("{}%", trim_float(self.percent)),
         }
     }
@@ -143,6 +165,42 @@ pub enum FormatChoice {
     Jpeg,
     Png,
     WebP,
+    Avif,
+    Tiff,
+    Bmp,
+    Gif,
+}
+
+impl FormatChoice {
+    pub const ALL: [(Self, &'static str); 8] = [
+        (Self::Same, "Same as original"),
+        (Self::Jpeg, "JPEG"),
+        (Self::Png, "PNG"),
+        (Self::WebP, "WebP"),
+        (Self::Avif, "AVIF"),
+        (Self::Tiff, "TIFF"),
+        (Self::Bmp, "BMP"),
+        (Self::Gif, "GIF"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(f, _)| *f == self).map(|(_, l)| *l).unwrap_or("")
+    }
+
+    /// Whether the quality slider does anything for this choice.
+    pub fn has_quality(self) -> bool {
+        matches!(self, Self::Same | Self::Jpeg | Self::WebP | Self::Avif)
+    }
+}
+
+/// Colour of the bars added by [`ResizeMode::Pad`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PadColor {
+    #[default]
+    Black,
+    White,
+    /// Kept in PNG, WebP and AVIF; becomes white in formats without transparency.
+    Transparent,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -188,6 +246,7 @@ pub struct Settings {
     pub limit_kb: u32,
     pub keep_metadata: bool,
     pub no_upscale: bool,
+    pub bar_color: PadColor,
 
     // App
     pub theme: ThemeChoice,
@@ -217,6 +276,7 @@ impl Default for Settings {
             limit_kb: 500,
             keep_metadata: true,
             no_upscale: true,
+            bar_color: PadColor::Black,
             theme: ThemeChoice::System,
             context_menu: false,
             selected_preset: Some("large".into()),

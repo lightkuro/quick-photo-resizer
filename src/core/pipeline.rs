@@ -1,6 +1,6 @@
 //! Decode -> orient -> edit -> resize -> encode.
 
-use super::config::{FormatChoice, ResizeMode, ResizeSpec, Settings};
+use super::config::{FormatChoice, PadColor, ResizeMode, ResizeSpec, Settings};
 use anyhow::{anyhow, bail, Context, Result};
 use fast_image_resize as fir;
 use image::metadata::Orientation;
@@ -8,14 +8,29 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 use std::path::Path;
 
-/// File extensions the app opens.
-pub const EXTENSIONS: &[&str] =
-    &["jpg", "jpeg", "jpe", "jfif", "png", "webp", "bmp", "gif", "tif", "tiff"];
+/// Extensions decoded by the app itself, on every platform.
+pub const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "png", "webp", "heic", "heif", "hif", "avif", "jxl", "gif", "bmp", "tif", "tiff",
+    "tga", "qoi", "ico", "ppm", "pgm", "pbm", "pnm", "dds", "hdr", "exr", "ff",
+];
+
+/// Extensions handed to Windows' own codecs: camera RAW needs the free
+/// "Raw Image Extension" from the Microsoft Store. The same codecs are also
+/// the second chance for any file the built-in decoders reject.
+pub const SYSTEM_EXTENSIONS: &[&str] = if cfg!(windows) {
+    &["dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "orf", "rw2", "raf", "pef", "srw", "jxr", "wdp"]
+} else {
+    &[]
+};
+
+pub fn all_extensions() -> impl Iterator<Item = &'static str> {
+    EXTENSIONS.iter().chain(SYSTEM_EXTENSIONS).copied()
+}
 
 pub fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+        .map(|e| all_extensions().any(|x| x.eq_ignore_ascii_case(e)))
         .unwrap_or(false)
 }
 
@@ -94,9 +109,12 @@ pub enum OutFormat {
     Jpeg,
     Png,
     WebP,
+    Avif,
+    Tiff,
     Bmp,
     Gif,
-    Tiff,
+    Tga,
+    Qoi,
 }
 
 impl OutFormat {
@@ -105,33 +123,48 @@ impl OutFormat {
             Self::Jpeg => "jpg",
             Self::Png => "png",
             Self::WebP => "webp",
+            Self::Avif => "avif",
+            Self::Tiff => "tif",
             Self::Bmp => "bmp",
             Self::Gif => "gif",
-            Self::Tiff => "tif",
+            Self::Tga => "tga",
+            Self::Qoi => "qoi",
         }
     }
 
     pub fn has_quality(self) -> bool {
-        matches!(self, Self::Jpeg | Self::WebP)
+        matches!(self, Self::Jpeg | Self::WebP | Self::Avif)
     }
 
-    fn from_source(format: ImageFormat) -> Self {
-        match format {
+    /// The format to write when the user keeps "same as original", if the
+    /// app can write that format at all.
+    fn from_source(format: ImageFormat) -> Option<Self> {
+        Some(match format {
             ImageFormat::Jpeg => Self::Jpeg,
+            ImageFormat::Png => Self::Png,
             ImageFormat::WebP => Self::WebP,
+            ImageFormat::Avif => Self::Avif,
+            ImageFormat::Tiff => Self::Tiff,
             ImageFormat::Bmp => Self::Bmp,
             ImageFormat::Gif => Self::Gif,
-            ImageFormat::Tiff => Self::Tiff,
-            _ => Self::Png,
-        }
+            ImageFormat::Tga => Self::Tga,
+            ImageFormat::Qoi => Self::Qoi,
+            _ => return None,
+        })
     }
 
-    pub fn resolve(choice: FormatChoice, source: ImageFormat) -> Self {
+    /// Formats the app can only read (HEIC, RAW, JPEG XL, ...) are saved as
+    /// JPEG, or PNG when they have transparency.
+    pub fn resolve(choice: FormatChoice, keep: Option<Self>, has_alpha: bool) -> Self {
         match choice {
-            FormatChoice::Same => Self::from_source(source),
+            FormatChoice::Same => keep.unwrap_or(if has_alpha { Self::Png } else { Self::Jpeg }),
             FormatChoice::Jpeg => Self::Jpeg,
             FormatChoice::Png => Self::Png,
             FormatChoice::WebP => Self::WebP,
+            FormatChoice::Avif => Self::Avif,
+            FormatChoice::Tiff => Self::Tiff,
+            FormatChoice::Bmp => Self::Bmp,
+            FormatChoice::Gif => Self::Gif,
         }
     }
 }
@@ -139,18 +172,53 @@ impl OutFormat {
 pub struct Loaded {
     /// Pixels with the EXIF orientation already applied.
     pub image: DynamicImage,
-    pub format: ImageFormat,
+    /// What "same format" means for this photo; `None` if it can't be written back.
+    pub keep: Option<OutFormat>,
     pub icc: Option<Vec<u8>>,
     /// Raw EXIF (TIFF) block with the orientation tag reset.
     pub exif: Option<Vec<u8>>,
 }
 
-pub fn load(path: &Path) -> Result<Loaded> {
-    let reader = ImageReader::open(path)
-        .with_context(|| format!("Can't open {}", path.display()))?
-        .with_guessed_format()?;
-    let format = reader.format().ok_or_else(|| anyhow!("Not a supported image"))?;
-    let mut decoder = reader.into_decoder()?;
+fn is_jxl(header: &[u8]) -> bool {
+    header.starts_with(&[0xFF, 0x0A]) || header.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A])
+}
+
+fn is_avif(header: &[u8]) -> bool {
+    header.len() >= 12 && &header[4..8] == b"ftyp" && matches!(&header[8..12], b"avif" | b"avis")
+}
+
+fn is_heif(header: &[u8]) -> bool {
+    header.len() >= 12
+        && &header[4..8] == b"ftyp"
+        && matches!(
+            &header[8..12],
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"msf1"
+        )
+}
+
+fn load_heic(path: &Path) -> Result<Loaded> {
+    use heic::{DecoderConfig, ImageInfo, PixelLayout};
+    let data = std::fs::read(path)?;
+    let config = DecoderConfig::new();
+    let alpha = ImageInfo::from_bytes(&data).map(|info| info.has_alpha).unwrap_or(false);
+    let layout = if alpha { PixelLayout::Rgba8 } else { PixelLayout::Rgb8 };
+    // The decoder applies the rotation and mirroring stored in the file.
+    let out = config.decode(&data, layout).map_err(|e| anyhow!("Can't read this HEIC: {e}"))?;
+    let bad = || anyhow!("Can't read this HEIC");
+    let image = if alpha {
+        DynamicImage::ImageRgba8(image::RgbaImage::from_raw(out.width, out.height, out.data).ok_or_else(bad)?)
+    } else {
+        DynamicImage::ImageRgb8(image::RgbImage::from_raw(out.width, out.height, out.data).ok_or_else(bad)?)
+    };
+    let icc = config.extract_icc(&data).ok().flatten();
+    let mut exif = config.extract_exif(&data).ok().flatten().map(|bytes| bytes.into_owned());
+    if let Some(chunk) = exif.as_mut() {
+        let _ = Orientation::remove_from_exif_chunk(chunk);
+    }
+    Ok(Loaded { image, keep: None, icc, exif })
+}
+
+fn from_decoder(mut decoder: impl ImageDecoder, keep: Option<OutFormat>) -> Result<Loaded> {
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let icc = decoder.icc_profile().ok().flatten();
     let mut exif = decoder.exif_metadata().ok().flatten();
@@ -159,7 +227,104 @@ pub fn load(path: &Path) -> Result<Loaded> {
     }
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    Ok(Loaded { image, format, icc, exif })
+    Ok(Loaded { image, keep, icc, exif })
+}
+
+fn load_avif(path: &Path) -> Result<Loaded> {
+    use avif_decode::Image;
+    let data = std::fs::read(path)?;
+    let decoded = avif_decode::Decoder::from_avif(&data)
+        .and_then(|d| d.to_image())
+        .map_err(|e| anyhow!("Can't read this AVIF: {e}"))?;
+    fn bad() -> anyhow::Error {
+        anyhow!("Can't read this AVIF")
+    }
+    let image = match decoded {
+        Image::Rgb8(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u8> = img.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
+            DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+        Image::Rgba8(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u8> = img.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+            DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+        Image::Rgb16(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u16> = img.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
+            DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+        Image::Rgba16(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u16> = img.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+            DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+        Image::Gray8(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u8> = img.pixels().map(|p| p.value()).collect();
+            DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+        Image::Gray16(img) => {
+            let (w, h) = (img.width() as u32, img.height() as u32);
+            let raw: Vec<u16> = img.pixels().map(|p| p.value()).collect();
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(w, h, raw).ok_or_else(bad)?)
+        }
+    };
+    Ok(Loaded { image, keep: Some(OutFormat::Avif), icc: None, exif: None })
+}
+
+fn load_builtin(path: &Path) -> Result<Loaded> {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    let read = std::fs::File::open(path)
+        .with_context(|| format!("Can't open {}", path.display()))?
+        .read(&mut header)?;
+    let header = &header[..read];
+    if is_avif(header) {
+        return load_avif(path);
+    }
+    if is_heif(header) {
+        return load_heic(path);
+    }
+    if is_jxl(header) {
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        let decoder = jxl_oxide::integration::JxlDecoder::new(file)?;
+        // jxl-oxide already applies the orientation stored in the file.
+        let mut loaded = from_decoder(decoder, None)?;
+        loaded.exif = None;
+        return Ok(loaded);
+    }
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    let format = reader.format().ok_or_else(|| anyhow!("This isn't a photo format the app can read"))?;
+    from_decoder(reader.into_decoder()?, OutFormat::from_source(format))
+}
+
+pub fn load(path: &Path) -> Result<Loaded> {
+    match load_builtin(path) {
+        Ok(loaded) => Ok(loaded),
+        Err(error) => system_fallback(path, error),
+    }
+}
+
+/// Second chance through the operating system's codecs.
+#[cfg(windows)]
+fn system_fallback(path: &Path, error: anyhow::Error) -> Result<Loaded> {
+    match super::wic::decode(path) {
+        Ok(image) => Ok(Loaded { image, keep: None, icc: None, exif: None }),
+        Err(system) => {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if SYSTEM_EXTENSIONS.contains(&ext.as_str()) {
+                bail!("Windows has no codec for .{ext} files. Install “Raw Image Extension” from the Microsoft Store. ({system})")
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn system_fallback(_path: &Path, error: anyhow::Error) -> Result<Loaded> {
+    Err(error)
 }
 
 /// Read the displayed size of a photo without decoding its pixels.
@@ -187,11 +352,13 @@ pub struct Geometry {
     pub h: f64,
     pub out_w: u32,
     pub out_h: u32,
+    /// Final size when the photo is centred on a larger canvas (bars mode).
+    pub canvas: Option<(u32, u32)>,
 }
 
 impl Geometry {
     fn full(sw: u32, sh: u32, out_w: u32, out_h: u32) -> Self {
-        Self { x: 0.0, y: 0.0, w: sw as f64, h: sh as f64, out_w, out_h }
+        Self { x: 0.0, y: 0.0, w: sw as f64, h: sh as f64, out_w, out_h, canvas: None }
     }
 
     pub fn is_identity(&self, sw: u32, sh: u32) -> bool {
@@ -201,6 +368,11 @@ impl Geometry {
             && self.h == sh as f64
             && self.out_w == sw
             && self.out_h == sh
+    }
+
+    /// Pixel size of the finished photo.
+    pub fn final_size(&self) -> (u32, u32) {
+        self.canvas.unwrap_or((self.out_w, self.out_h))
     }
 }
 
@@ -220,6 +392,26 @@ fn centre_crop(sw: u32, sh: u32, aspect: f64) -> (f64, f64, f64, f64) {
     }
 }
 
+/// Size that fits inside `width` x `height` (zero = unconstrained), exact on
+/// the constraining side so rounding never produces 1919 instead of 1920.
+fn fit_inside(sw: u32, sh: u32, width: u32, height: u32, no_upscale: bool) -> (u32, u32) {
+    let (fw, fh) = (sw as f64, sh as f64);
+    let sx = if width > 0 { width as f64 / fw } else { f64::INFINITY };
+    let sy = if height > 0 { height as f64 / fh } else { f64::INFINITY };
+    let mut scale = sx.min(sy);
+    if no_upscale {
+        scale = scale.min(1.0);
+    }
+    let (mut ow, mut oh) = (round_dim(fw * scale), round_dim(fh * scale));
+    if scale == sx && width > 0 {
+        ow = width;
+    }
+    if scale == sy && height > 0 {
+        oh = height;
+    }
+    (ow, oh)
+}
+
 pub fn geometry(sw: u32, sh: u32, spec: &ResizeSpec, no_upscale: bool) -> Geometry {
     let (fw, fh) = (sw as f64, sh as f64);
     if !spec.is_valid() {
@@ -228,22 +420,14 @@ pub fn geometry(sw: u32, sh: u32, spec: &ResizeSpec, no_upscale: bool) -> Geomet
     match spec.mode {
         ResizeMode::Original => Geometry::full(sw, sh, sw, sh),
         ResizeMode::Fit => {
-            let sx = if spec.width > 0 { spec.width as f64 / fw } else { f64::INFINITY };
-            let sy = if spec.height > 0 { spec.height as f64 / fh } else { f64::INFINITY };
-            let mut scale = sx.min(sy);
-            if no_upscale {
-                scale = scale.min(1.0);
-            }
-            // Snap to the requested size on the constraining side so rounding
-            // never produces 1919 instead of 1920.
-            let (mut ow, mut oh) = (round_dim(fw * scale), round_dim(fh * scale));
-            if scale == sx && spec.width > 0 {
-                ow = spec.width;
-            }
-            if scale == sy && spec.height > 0 {
-                oh = spec.height;
-            }
+            let (ow, oh) = fit_inside(sw, sh, spec.width, spec.height, no_upscale);
             Geometry::full(sw, sh, ow, oh)
+        }
+        ResizeMode::Pad => {
+            let (ow, oh) = fit_inside(sw, sh, spec.width, spec.height, no_upscale);
+            let (ow, oh) = (ow.min(spec.width), oh.min(spec.height));
+            let canvas = (spec.width, spec.height);
+            Geometry { canvas: ((ow, oh) != canvas).then_some(canvas), ..Geometry::full(sw, sh, ow, oh) }
         }
         ResizeMode::Percent => {
             let mut scale = spec.percent as f64 / 100.0;
@@ -255,13 +439,12 @@ pub fn geometry(sw: u32, sh: u32, spec: &ResizeSpec, no_upscale: bool) -> Geomet
         ResizeMode::Stretch => Geometry::full(sw, sh, spec.width, spec.height),
         ResizeMode::Fill => {
             let (x, y, w, h) = centre_crop(sw, sh, spec.width as f64 / spec.height as f64);
-            Geometry { x, y, w, h, out_w: spec.width, out_h: spec.height }
+            Geometry { x, y, w, h, out_w: spec.width, out_h: spec.height, canvas: None }
         }
         ResizeMode::Ratio => {
-            let (x, y, w, h) = centre_crop(sw, sh, spec.width as f64 / spec.height as f64);
+            let (_, _, w, h) = centre_crop(sw, sh, spec.width as f64 / spec.height as f64);
             // Whole pixels, so nothing is resampled.
             let (ow, oh) = (round_dim(w).min(sw), round_dim(h).min(sh));
-            let _ = (x, y);
             Geometry {
                 x: ((sw - ow) / 2) as f64,
                 y: ((sh - oh) / 2) as f64,
@@ -269,6 +452,7 @@ pub fn geometry(sw: u32, sh: u32, spec: &ResizeSpec, no_upscale: bool) -> Geomet
                 h: oh as f64,
                 out_w: ow,
                 out_h: oh,
+                canvas: None,
             }
         }
     }
@@ -277,13 +461,33 @@ pub fn geometry(sw: u32, sh: u32, spec: &ResizeSpec, no_upscale: bool) -> Geomet
 /// Final pixel size for a photo of `w` x `h` with `edit` and `spec` applied.
 pub fn predicted_size(w: u32, h: u32, edit: &Edit, spec: &ResizeSpec, no_upscale: bool) -> (u32, u32) {
     let (w, h) = edit.output_size(w, h);
-    let g = geometry(w, h, spec, no_upscale);
-    (g.out_w, g.out_h)
+    geometry(w, h, spec, no_upscale).final_size()
+}
+
+fn linear_to_srgb(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
 }
 
 fn to_8bit(img: DynamicImage) -> DynamicImage {
     match img {
         DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => img,
+        // HDR and EXR store linear light; viewers expect sRGB.
+        DynamicImage::ImageRgb32F(f) => {
+            let raw: Vec<u8> = f.as_raw().iter().map(|v| linear_to_srgb(*v)).collect();
+            DynamicImage::ImageRgb8(image::RgbImage::from_raw(f.width(), f.height(), raw).expect("same size"))
+        }
+        DynamicImage::ImageRgba32F(f) => {
+            let raw: Vec<u8> = f
+                .as_raw()
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    [linear_to_srgb(p[0]), linear_to_srgb(p[1]), linear_to_srgb(p[2]), (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+                })
+                .collect();
+            DynamicImage::ImageRgba8(image::RgbaImage::from_raw(f.width(), f.height(), raw).expect("same size"))
+        }
         other if other.color().has_alpha() => DynamicImage::ImageRgba8(other.to_rgba8()),
         other => DynamicImage::ImageRgb8(other.to_rgb8()),
     }
@@ -311,19 +515,43 @@ pub fn resample(src: &DynamicImage, g: &Geometry) -> Result<DynamicImage> {
     Ok(dst)
 }
 
+/// Centre `img` on a `w` x `h` canvas filled with the bar colour.
+fn add_bars(img: &DynamicImage, (w, h): (u32, u32), color: PadColor) -> DynamicImage {
+    let x = ((w - img.width().min(w)) / 2) as i64;
+    let y = ((h - img.height().min(h)) / 2) as i64;
+    let fill = match color {
+        PadColor::Black => [0, 0, 0, 255],
+        PadColor::White => [255, 255, 255, 255],
+        PadColor::Transparent => [0, 0, 0, 0],
+    };
+    if color == PadColor::Transparent || img.color().has_alpha() {
+        let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba(fill));
+        image::imageops::replace(&mut canvas, &img.to_rgba8(), x, y);
+        DynamicImage::ImageRgba8(canvas)
+    } else {
+        let mut canvas = image::RgbImage::from_pixel(w, h, image::Rgb([fill[0], fill[1], fill[2]]));
+        image::imageops::replace(&mut canvas, &img.to_rgb8(), x, y);
+        DynamicImage::ImageRgb8(canvas)
+    }
+}
+
 /// Quick, lower quality downscale used for thumbnails and previews.
 pub fn thumbnail(src: &DynamicImage, max_side: u32) -> DynamicImage {
     let (w, h) = (src.width().max(1), src.height().max(1));
     let scale = (max_side as f64 / w.max(h) as f64).min(1.0);
     let (tw, th) = (round_dim(w as f64 * scale), round_dim(h as f64 * scale));
+    let src = match src {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => std::borrow::Cow::Borrowed(src),
+        other => std::borrow::Cow::Owned(to_8bit(other.clone())),
+    };
     if (tw, th) == (w, h) {
-        return src.clone();
+        return src.into_owned();
     }
     let mut dst = DynamicImage::new(tw, th, src.color());
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear))
         .use_alpha(true);
-    match fir::Resizer::new().resize(src, &mut dst, &options) {
+    match fir::Resizer::new().resize(&*src, &mut dst, &options) {
         Ok(()) => dst,
         Err(_) => src.thumbnail(tw, th),
     }
@@ -382,11 +610,28 @@ pub fn encode(img: &DynamicImage, format: OutFormat, quality: u8, meta: &Metadat
             };
             buf = memory;
         }
+        OutFormat::Avif => {
+            use image::ImageEncoder;
+            // Speed 8 keeps a 2 MP photo around a second; slower settings gain little.
+            let mut encoder = image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut buf, 8, quality);
+            if let Some(exif) = meta.exif {
+                let _ = encoder.set_exif_metadata(exif.to_vec());
+            }
+            if img.color().has_alpha() {
+                let rgba = img.to_rgba8();
+                encoder.write_image(&rgba, rgba.width(), rgba.height(), image::ExtendedColorType::Rgba8)?;
+            } else {
+                let rgb = img.to_rgb8();
+                encoder.write_image(&rgb, rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)?;
+            }
+        }
         OutFormat::Bmp => img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Bmp)?,
         OutFormat::Gif => {
             DynamicImage::ImageRgba8(img.to_rgba8()).write_to(&mut Cursor::new(&mut buf), ImageFormat::Gif)?
         }
         OutFormat::Tiff => img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Tiff)?,
+        OutFormat::Tga => img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Tga)?,
+        OutFormat::Qoi => img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Qoi)?,
     }
     Ok(embed_metadata(buf, format, meta))
 }
@@ -432,6 +677,7 @@ pub struct RenderOptions {
     pub limit_bytes: Option<u64>,
     pub keep_metadata: bool,
     pub no_upscale: bool,
+    pub bars: PadColor,
 }
 
 impl RenderOptions {
@@ -443,6 +689,7 @@ impl RenderOptions {
             limit_bytes: settings.limit_size.then(|| settings.limit_kb as u64 * 1024),
             keep_metadata: settings.keep_metadata,
             no_upscale: settings.no_upscale,
+            bars: settings.bar_color,
         }
     }
 }
@@ -458,8 +705,7 @@ const MIN_QUALITY: u8 = 20;
 
 /// Render already-decoded pixels to an encoded file in memory.
 pub fn render(loaded: Loaded, edit: &Edit, opts: &RenderOptions) -> Result<Rendered> {
-    let format = OutFormat::resolve(opts.format, loaded.format);
-    let Loaded { image, icc, exif, .. } = loaded;
+    let Loaded { image, keep, icc, exif } = loaded;
     let mut image = to_8bit(apply_ops(image, &edit.ops));
     if let Some(crop) = edit.crop {
         let c = clamp_crop(crop, image.width(), image.height());
@@ -470,6 +716,10 @@ pub fn render(loaded: Loaded, edit: &Edit, opts: &RenderOptions) -> Result<Rende
     let g = geometry(image.width(), image.height(), &opts.spec, opts.no_upscale);
     let mut out = resample(&image, &g)?;
     drop(image);
+    if let Some(canvas) = g.canvas {
+        out = add_bars(&out, canvas, opts.bars);
+    }
+    let format = OutFormat::resolve(opts.format, keep, out.color().has_alpha());
 
     let meta = Metadata {
         icc: icc.as_deref(),
@@ -544,6 +794,7 @@ mod tests {
             limit_bytes: None,
             keep_metadata: true,
             no_upscale: true,
+            bars: PadColor::Black,
         }
     }
 
@@ -554,7 +805,7 @@ mod tests {
     }
 
     fn loaded(image: DynamicImage, format: ImageFormat) -> Loaded {
-        Loaded { image, format, icc: None, exif: None }
+        Loaded { image, keep: OutFormat::from_source(format), icc: None, exif: None }
     }
 
     fn decode(bytes: &[u8]) -> DynamicImage {
@@ -794,7 +1045,126 @@ mod tests {
     fn supported_extensions() {
         assert!(is_supported(Path::new("a/b/IMG_1.JPG")));
         assert!(is_supported(Path::new("x.webp")));
-        assert!(!is_supported(Path::new("x.heic")));
+        assert!(is_supported(Path::new("IMG_0001.HEIC")));
+        assert!(is_supported(Path::new("x.jxl")));
+        assert!(!is_supported(Path::new("x.txt")));
         assert!(!is_supported(Path::new("noext")));
+        assert_eq!(is_supported(Path::new("x.cr2")), cfg!(windows));
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    }
+
+    /// The fixtures are a 96 x 64 picture with red, green, blue and white quadrants.
+    fn assert_quadrants(img: &DynamicImage, what: &str) {
+        let rgb = img.to_rgb8();
+        assert_eq!(rgb.dimensions(), (96, 64), "{what}");
+        let near = |p: &Rgb<u8>, want: [u8; 3]| p.0.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 40);
+        assert!(near(rgb.get_pixel(20, 12), [220, 30, 30]), "{what} red {:?}", rgb.get_pixel(20, 12));
+        assert!(near(rgb.get_pixel(70, 12), [30, 200, 30]), "{what} green {:?}", rgb.get_pixel(70, 12));
+        assert!(near(rgb.get_pixel(20, 50), [30, 30, 220]), "{what} blue {:?}", rgb.get_pixel(20, 50));
+        assert!(near(rgb.get_pixel(70, 50), [255, 255, 255]), "{what} white {:?}", rgb.get_pixel(70, 50));
+    }
+
+    #[test]
+    fn reads_heic_avif_and_jpeg_xl_made_by_other_encoders() {
+        for (name, keep) in [("sample.heic", None), ("sample.avif", Some(OutFormat::Avif)), ("sample.jxl", None)] {
+            let loaded = load(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(loaded.keep, keep, "{name}");
+            assert_quadrants(&loaded.image, name);
+        }
+    }
+
+    #[test]
+    fn read_only_formats_are_saved_as_jpeg_by_default() {
+        for name in ["sample.heic", "sample.jxl"] {
+            let r = render_file(&fixture(name), &Edit::default(), &opts(ResizeSpec::percent(50.0))).unwrap();
+            assert_eq!(r.format, OutFormat::Jpeg, "{name}");
+            assert_eq!((r.width, r.height), (48, 32));
+        }
+    }
+
+    #[test]
+    fn avif_round_trips_through_our_own_encoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut o = opts(ResizeSpec::ORIGINAL);
+        o.format = FormatChoice::Avif;
+        o.quality = 90;
+        let r = render_file(&fixture("sample.jxl"), &Edit::default(), &o).unwrap();
+        assert_eq!(r.format.extension(), "avif");
+        let path = dir.path().join("out.avif");
+        std::fs::write(&path, &r.bytes).unwrap();
+        assert_quadrants(&load(&path).unwrap().image, "avif round trip");
+    }
+
+    #[test]
+    fn reads_and_keeps_the_less_common_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = gradient(60, 40);
+        for (ext, keep) in [
+            ("tga", Some(OutFormat::Tga)),
+            ("qoi", Some(OutFormat::Qoi)),
+            ("ppm", None),
+            ("ico", None),
+            ("ff", None),
+            ("exr", None),
+            ("hdr", None),
+        ] {
+            let path = dir.path().join(format!("in.{ext}"));
+            if matches!(ext, "exr" | "hdr") {
+                DynamicImage::ImageRgb32F(src.to_rgb32f()).save(&path).unwrap();
+            } else if ext == "ff" {
+                DynamicImage::ImageRgba16(src.to_rgba16()).save(&path).unwrap();
+            } else if ext == "ico" {
+                DynamicImage::ImageRgba8(src.to_rgba8()).save(&path).unwrap();
+            } else {
+                src.save(&path).unwrap();
+            }
+            let loaded = load(&path).unwrap_or_else(|e| panic!("{ext}: {e:#}"));
+            assert_eq!(loaded.keep, keep, "{ext}");
+            assert_eq!((loaded.image.width(), loaded.image.height()), (60, 40), "{ext}");
+            let r = render(loaded, &Edit::default(), &opts(ResizeSpec::percent(50.0))).unwrap();
+            assert_eq!((r.width, r.height), (30, 20), "{ext}");
+            let expect = keep.unwrap_or(if ext == "ico" || ext == "ff" { OutFormat::Png } else { OutFormat::Jpeg });
+            assert_eq!(r.format, expect, "{ext}");
+        }
+    }
+
+    #[test]
+    fn linear_light_formats_are_converted_for_display() {
+        let grey = image::Rgb32FImage::from_pixel(8, 8, image::Rgb([0.5f32, 0.5, 0.5]));
+        let out = to_8bit(DynamicImage::ImageRgb32F(grey)).to_rgb8();
+        // 0.5 in linear light is a light grey (188), not mid grey (128).
+        assert_eq!(out.get_pixel(0, 0), &Rgb([188, 188, 188]));
+    }
+
+    #[test]
+    fn bars_mode_is_exact_and_centred() {
+        let s = spec(ResizeMode::Pad, 400, 400);
+        let g = geometry(200, 100, &s, false);
+        assert_eq!((g.out_w, g.out_h, g.canvas), (400, 200, Some((400, 400))));
+        // Small photos are not enlarged, just centred.
+        let g = geometry(200, 100, &s, true);
+        assert_eq!((g.out_w, g.out_h, g.canvas), (200, 100, Some((400, 400))));
+        // Already the right shape: no bars at all.
+        let g = geometry(800, 800, &s, true);
+        assert_eq!((g.out_w, g.out_h, g.canvas), (400, 400, None));
+        assert_eq!(predicted_size(200, 100, &Edit::default(), &s, true), (400, 400));
+
+        let red = DynamicImage::ImageRgb8(RgbImage::from_pixel(200, 100, Rgb([250, 0, 0])));
+        let mut o = opts(s);
+        o.format = FormatChoice::Png;
+        o.no_upscale = false;
+        for (color, want) in [(PadColor::Black, [0, 0, 0, 255]), (PadColor::White, [255, 255, 255, 255]), (PadColor::Transparent, [0, 0, 0, 0])] {
+            o.bars = color;
+            let r = render(loaded(red.clone(), ImageFormat::Png), &Edit::default(), &o).unwrap();
+            assert_eq!((r.width, r.height), (400, 400));
+            let back = decode(&r.bytes).to_rgba8();
+            assert_eq!(back.get_pixel(200, 20).0, want, "{color:?} top bar");
+            assert_eq!(back.get_pixel(200, 380).0, want, "{color:?} bottom bar");
+            assert_eq!(back.get_pixel(200, 200).0, [250, 0, 0, 255], "{color:?} photo");
+            assert_eq!(back.get_pixel(5, 200).0, [250, 0, 0, 255], "{color:?} reaches the sides");
+        }
     }
 }

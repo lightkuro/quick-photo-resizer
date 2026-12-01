@@ -3,6 +3,7 @@ name = "quick-photo-resizer"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight photo resizer and cropper for Windows"
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace]
@@ -10,7 +11,15 @@ members = ["shellext"]
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif", "tiff"] }
+image = { version = "0.25", default-features = false, features = [
+    "jpeg", "png", "webp", "bmp", "gif", "tiff",
+    "tga", "ico", "qoi", "pnm", "dds", "hdr", "exr", "ff",
+    "avif", # AVIF encoding (ravif); decoding comes from avif-decode below
+] }
+avif-decode = { version = "3", default-features = false }
+jxl-oxide = { version = "0.12", features = ["image"] }
+# HEIC/HEIF (iPhone photos). AGPL-3.0: this is what makes the whole app AGPL.
+heic = { version = "0.1", features = ["parallel"] }
 fast_image_resize = { version = "6", features = ["image"] }
 webp = { version = "0.3", default-features = false }
 img-parts = "0.4"
@@ -23,6 +32,8 @@ anyhow = "1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# Windows Imaging Component: opens HEIC, camera RAW and anything else Windows has a codec for.
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Graphics_Imaging"] }
 
 [build-dependencies]
 winresource = "0.1"
@@ -40,3 +51,14 @@ panic = "abort"
 # Image codecs are far too slow unoptimised, even while developing.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The AV1 codecs become unusable (minutes per photo) with debug assertions on.
+[profile.dev.package.rav1d]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.rav1e]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false

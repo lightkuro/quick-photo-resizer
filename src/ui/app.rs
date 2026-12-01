@@ -5,7 +5,7 @@ use super::dialogs::{self, PresetsDialog, SettingsDialog};
 use super::theme::{self, mix, Palette};
 use super::thumbs::Loader;
 use super::widgets::{self, Btn, Icon};
-use crate::core::config::{Config, FormatChoice, ResizeMode, ResizeSpec};
+use crate::core::config::{Config, FormatChoice, PadColor, ResizeMode, ResizeSpec};
 use crate::core::output::{self, Outcome, Source};
 use crate::core::pipeline::{self, Edit, RenderOptions};
 use crate::shell;
@@ -165,7 +165,8 @@ impl App {
     }
 
     fn pick_photos(&mut self) {
-        let picked = rfd::FileDialog::new().add_filter("Photos", pipeline::EXTENSIONS).pick_files();
+        let extensions: Vec<&str> = pipeline::all_extensions().collect();
+        let picked = rfd::FileDialog::new().add_filter("Photos", &extensions).pick_files();
         if let Some(paths) = picked {
             self.add_paths(&paths);
         }
@@ -366,12 +367,11 @@ impl App {
 
     fn menu_button(&mut self, ui: &mut Ui) {
         let response = widgets::icon_button(ui, Icon::Ellipsis, "");
-        egui::Popup::menu(&response).gap(4.0).show(|ui| {
-            ui.set_min_width(170.0);
-            if ui.button("Presets…").clicked() {
+        widgets::popup_menu(ui, &response, 180.0, |ui| {
+            if widgets::menu_row(ui, "Presets…", "", false).clicked() {
                 self.sheet = Some(Sheet::Presets(PresetsDialog::default()));
             }
-            if ui.button("Settings…").clicked() {
+            if widgets::menu_row(ui, "Settings…", "", false).clicked() {
                 self.sheet = Some(Sheet::Settings(SettingsDialog::default()));
             }
         });
@@ -404,7 +404,7 @@ impl App {
         ui.painter().text(
             centre - vec2(0.0, 4.0),
             Align2::CENTER_CENTER,
-            "JPEG, PNG, WebP, GIF, BMP and TIFF",
+            "JPEG, PNG, HEIC, WebP, AVIF, TIFF and more",
             theme::font(theme::SMALL),
             p.text2,
         );
@@ -580,53 +580,122 @@ impl App {
     }
 
     fn size_section(&mut self, ui: &mut Ui) {
+        let p = Palette::of(ui);
         widgets::section(ui, "Size");
+
+        // One pop-up holds every preset, however many there are.
+        let (spec, preset) = self.cfg.active_spec();
+        let (title, detail) = match preset {
+            Some(preset) => (preset.name.clone(), preset.spec.short()),
+            None => ("Custom".to_owned(), if spec.is_valid() { spec.short() } else { String::new() }),
+        };
+        let button = widgets::popup_button(ui, &title, &detail);
         let mut pick: Option<Option<String>> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let mut edit_presets = false;
+        widgets::popup_menu(ui, &button, 0.0, |ui| {
             for preset in &self.cfg.presets {
                 let selected = self.cfg.settings.selected_preset.as_deref() == Some(preset.id.as_str());
-                if widgets::chip(ui, &preset.name, selected).on_hover_text(preset.spec.describe()).clicked() {
+                if widgets::menu_row(ui, &preset.name, &preset.spec.short(), selected).clicked() {
                     pick = Some(Some(preset.id.clone()));
                 }
             }
-            if widgets::chip(ui, "Custom", self.cfg.settings.selected_preset.is_none()).clicked() {
+            widgets::menu_separator(ui);
+            if widgets::menu_row(ui, "Custom", "", self.cfg.settings.selected_preset.is_none()).clicked() {
                 pick = Some(None);
             }
+            widgets::menu_separator(ui);
+            if widgets::menu_row(ui, "Edit presets…", "", false).clicked() {
+                edit_presets = true;
+            }
         });
+        if edit_presets {
+            self.sheet = Some(Sheet::Presets(PresetsDialog::default()));
+        }
         if let Some(choice) = pick {
-            if choice.is_none() {
+            if choice.is_none() && preset_is_editable(&spec) {
                 // Start the custom size from whatever was selected.
-                let (spec, preset) = self.cfg.active_spec();
-                if preset.is_some() && !matches!(spec.mode, ResizeMode::Original | ResizeMode::Ratio) {
-                    self.cfg.settings.custom = spec;
-                }
+                self.cfg.settings.custom = spec;
             }
             self.cfg.settings.selected_preset = choice;
             self.result = None;
         }
 
-        ui.add_space(2.0);
-        if self.cfg.settings.selected_preset.is_none() {
-            let custom = &mut self.cfg.settings.custom;
-            let modes = [ResizeMode::Fit, ResizeMode::Fill, ResizeMode::Stretch, ResizeMode::Percent];
-            let mut index = modes.iter().position(|m| *m == custom.mode).unwrap_or(0);
-            if !modes.contains(&custom.mode) {
-                custom.mode = ResizeMode::Fit;
+        // The numbers are always in reach: typing here turns any preset into a custom size.
+        let (spec, preset) = self.cfg.active_spec();
+        let from_preset = preset.is_some();
+        let mut edited = spec;
+        if !preset_is_editable(&edited) && !from_preset {
+            edited.mode = ResizeMode::Fit;
+        }
+        if preset_is_editable(&edited) {
+            let percent = edited.mode == ResizeMode::Percent;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if percent {
+                    let mut value = edited.percent.round().clamp(0.0, 1000.0) as u32;
+                    if widgets::number_field(ui, "size-pct", &mut value, 70.0, "50", 1000).changed() {
+                        edited.percent = value as f32;
+                    }
+                } else {
+                    let hint = if edited.mode == ResizeMode::Fit { "Auto" } else { "" };
+                    widgets::number_field(ui, "size-w", &mut edited.width, 70.0, hint, 30_000);
+                    ui.label(egui::RichText::new("×").color(p.text3));
+                    widgets::number_field(ui, "size-h", &mut edited.height, 70.0, hint, 30_000);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut unit = percent as usize;
+                    let tips = ["Set the size in pixels.", "Scale every photo by a percentage of its own size."];
+                    if widgets::segmented_with(ui, "size-unit", &["px", "%"], &tips, &mut unit, Some(72.0)) {
+                        edited.mode = if unit == 1 { ResizeMode::Percent } else { ResizeMode::Fit };
+                        if unit == 1 && edited.percent <= 0.0 {
+                            edited.percent = 50.0;
+                        }
+                    }
+                });
+            });
+            if !percent {
+                let modes = [ResizeMode::Fit, ResizeMode::Fill, ResizeMode::Stretch, ResizeMode::Pad];
+                let mut index = modes.iter().position(|m| *m == edited.mode).unwrap_or(0);
+                let tips = [
+                    "Fit: the whole photo, scaled to fit inside the size. Proportions are kept, so one side may come out smaller.",
+                    "Crop: exactly this size. The photo fills it and whatever sticks out is trimmed from the edges.",
+                    "Stretch: exactly this size. Nothing is trimmed, but the photo is squashed or stretched to fit.",
+                    "Bars: exactly this size. The whole photo is kept and the empty space is filled with bars.",
+                ];
+                if widgets::segmented_with(ui, "size-mode", &["Fit", "Crop", "Stretch", "Bars"], &tips, &mut index, None) {
+                    edited.mode = modes[index];
+                }
+                if edited.mode == ResizeMode::Pad {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Bar colour").color(p.text2));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let colors = [PadColor::Black, PadColor::White, PadColor::Transparent];
+                            let mut index = colors.iter().position(|c| *c == self.cfg.settings.bar_color).unwrap_or(0);
+                            let tips = [
+                                "Black bars.",
+                                "White bars.",
+                                "See-through bars. Kept in PNG, WebP and AVIF; they turn white in JPEG.",
+                            ];
+                            if widgets::segmented_with(ui, "bar-color", &["Black", "White", "Clear"], &tips, &mut index, Some(168.0)) {
+                                self.cfg.settings.bar_color = colors[index];
+                            }
+                        });
+                    });
+                }
             }
-            dialogs::spec_fields(ui, custom, "custom");
-            if widgets::segmented(ui, "custom-mode", &["Fit", "Crop", "Stretch", "Percent"], &mut index) {
-                custom.mode = modes[index];
-            }
-            let help = dialogs::mode_help(custom);
-            widgets::caption(ui, &help);
-            if custom.is_valid() && widgets::link(ui, "Save as preset…").clicked() {
-                let spec = *custom;
-                self.sheet = Some(Sheet::Presets(PresetsDialog::with_new(&mut self.cfg, spec)));
-            }
-        } else {
-            let (spec, _) = self.cfg.active_spec();
-            widgets::caption(ui, &dialogs::mode_help(&spec));
+        }
+        if edited != spec {
+            self.cfg.settings.custom = edited;
+            self.cfg.settings.selected_preset = None;
+            self.result = None;
+        }
+
+        widgets::caption(ui, &dialogs::mode_help(&edited));
+        if self.cfg.settings.selected_preset.is_none()
+            && edited.is_valid()
+            && widgets::link(ui, "Save as preset…").clicked()
+        {
+            self.sheet = Some(Sheet::Presets(PresetsDialog::with_new(&mut self.cfg, edited)));
         }
     }
 
@@ -634,20 +703,38 @@ impl App {
         let p = Palette::of(ui);
         let s = &mut self.cfg.settings;
         widgets::section(ui, "Format");
-        let formats = [FormatChoice::Same, FormatChoice::Jpeg, FormatChoice::Png, FormatChoice::WebP];
-        let mut index = formats.iter().position(|f| *f == s.format).unwrap_or(0);
-        if widgets::segmented(ui, "format", &["Same", "JPEG", "PNG", "WebP"], &mut index) {
-            s.format = formats[index];
-        }
-        if s.format != FormatChoice::Png {
+        let button = widgets::popup_button(ui, s.format.label(), "");
+        widgets::popup_menu(ui, &button, 0.0, |ui| {
+            for (index, (format, label)) in FormatChoice::ALL.iter().enumerate() {
+                if index == 1 {
+                    widgets::menu_separator(ui);
+                }
+                if widgets::menu_row(ui, label, "", s.format == *format).clicked() {
+                    s.format = *format;
+                }
+            }
+        });
+        widgets::tip(
+            button,
+            "The file type to save. “Same as original” keeps each photo's own type; types that can only be opened \
+             (HEIC, JPEG XL, camera RAW) are saved as JPEG.",
+        );
+        if s.format.has_quality() {
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Quality").size(theme::BODY));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{}", s.quality)).color(p.text2));
-                });
-            });
+            let row = ui
+                .horizontal(|ui| {
+                    ui.label(egui::RichText::new("Quality").size(theme::BODY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{}", s.quality)).color(p.text2));
+                    });
+                })
+                .response;
             widgets::slider(ui, &mut s.quality, 30, 100);
+            widgets::tip(
+                row.interact(Sense::hover()),
+                "Lower quality makes smaller files. Between 80 and 90 is hard to tell apart from the original. \
+                 Applies to JPEG, WebP and AVIF.",
+            );
         }
     }
 
@@ -656,7 +743,7 @@ impl App {
         let open = self.cfg.settings.more_open;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-        let turn = ui.ctx().animate_bool_with_time(response.id.with("turn"), open, 0.16);
+        let turn = widgets::animate(ui.ctx(), response.id.with("turn"), open, 0.18);
         let color = mix(p.text2, p.text, hover);
         ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, "More options", theme::bold(12.5), color);
         let chevron = Rect::from_center_size(rect.right_center() - vec2(8.0, 0.0), vec2(14.0, 14.0));
@@ -670,23 +757,42 @@ impl App {
             self.cfg.settings.more_open = !open;
         }
 
-        let shown = ui.ctx().animate_bool_with_time(ui.scope_id().with("more-open"), open, 0.16);
-        if shown > 0.0 {
+        // Fades in when opened; closing is immediate.
+        let shown = widgets::animate(ui.ctx(), ui.scope_id().with("more-open"), open, 0.18);
+        if open {
             ui.scope(|ui| {
                 ui.set_opacity(shown);
+                ui.spacing_mut().item_spacing.y = 4.0;
                 let s = &mut self.cfg.settings;
-                widgets::toggle_row(ui, "Limit file size", &mut s.limit_size);
+                let limit = widgets::check_row(ui, "Limit file size", &mut s.limit_size);
+                widgets::tip(
+                    limit,
+                    "Keeps every saved photo under the size you set. Quality is lowered first; if that isn't enough \
+                     the photo is made a little smaller.",
+                );
                 if s.limit_size {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add_space(28.0);
                         ui.label(egui::RichText::new("At most").color(p.text2));
                         widgets::number_field(ui, "limit-kb", &mut s.limit_kb, 64.0, "500", 100_000);
                         ui.label(egui::RichText::new("KB").color(p.text2));
                     });
                     s.limit_kb = s.limit_kb.max(1);
                 }
-                widgets::toggle_row(ui, "Keep photo details (EXIF)", &mut s.keep_metadata);
-                widgets::toggle_row(ui, "Don't enlarge small photos", &mut s.no_upscale);
+                let details = widgets::check_row(ui, "Keep photo details (EXIF)", &mut s.keep_metadata);
+                widgets::tip(
+                    details,
+                    "Keeps the camera, date and location saved inside each photo. Turn off to remove them, \
+                     for example before sharing online.",
+                );
+                let enlarge = widgets::check_row(ui, "Don't enlarge small photos", &mut s.no_upscale);
+                widgets::tip(
+                    enlarge,
+                    "Photos already smaller than the chosen size keep their own size instead of being blown up \
+                     and blurred. Crop and Stretch still produce the exact size.",
+                );
+                ui.add_space(2.0);
                 if widgets::link(ui, "Saving and file names…").clicked() {
                     self.sheet = Some(Sheet::Settings(SettingsDialog::default()));
                 }
@@ -912,13 +1018,22 @@ impl App {
         let keep = match &mut self.sheet {
             Some(Sheet::Presets(dialog)) => dialog.show(ctx, &mut self.cfg),
             Some(Sheet::Settings(dialog)) => dialog.show(ctx, &mut self.cfg),
-            None => return,
+            None => {
+                // Rewind the entrance so the next sheet fades in again.
+                widgets::animate(ctx, dialogs::sheet_fade_id(), false, 0.0);
+                return;
+            }
         };
         if !keep {
             self.sheet = None;
             self.cfg.sanitize();
         }
     }
+}
+
+/// Sizes that can be typed straight into the sidebar fields.
+fn preset_is_editable(spec: &ResizeSpec) -> bool {
+    !matches!(spec.mode, ResizeMode::Original | ResizeMode::Ratio)
 }
 
 fn plural(count: usize, noun: &str) -> String {
