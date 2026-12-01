@@ -647,7 +647,8 @@ impl App {
                     let tips = ["Set the size in pixels.", "Scale every photo by a percentage of its own size."];
                     if widgets::segmented_with(ui, "size-unit", &["px", "%"], &tips, &mut unit, Some(72.0)) {
                         edited.mode = if unit == 1 { ResizeMode::Percent } else { ResizeMode::Fit };
-                        if unit == 1 && edited.percent <= 0.0 {
+                        // Presets carry 100% as a placeholder; start somewhere useful.
+                        if unit == 1 && !(edited.percent > 0.0 && edited.percent < 100.0) {
                             edited.percent = 50.0;
                         }
                     }
