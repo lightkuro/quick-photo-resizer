@@ -235,6 +235,13 @@ pub struct CropEditor {
     tab: Tab,
     straighten: bool,
     reveal_angle: bool,
+    /// Set each frame from the scene, for the right-click menu.
+    multi: bool,
+    done_label: &'static str,
+    /// Choices made in the right-click menu, picked up at the end of the frame.
+    menu_step: Option<isize>,
+    /// `Some(true)` confirms, `Some(false)` cancels.
+    menu_event: Option<bool>,
 }
 
 /// Key of the shape tile that follows the output size.
@@ -310,6 +317,10 @@ impl CropEditor {
             tab: Tab::Crop,
             straighten: edit.has_angle(),
             reveal_angle: false,
+            multi: false,
+            done_label: "Done",
+            menu_step: None,
+            menu_event: None,
         }
     }
 
@@ -657,6 +668,7 @@ impl CropEditor {
             self.area = self.full();
             self.apply_shape();
         }
+        self.canvas_menu(ui, &response, cfg);
         if let Some(grip) = self.drag.as_ref().map(|d| d.grip).or(hovered) {
             ui.ctx().set_cursor_icon(Self::cursor_for(grip));
         }
@@ -760,6 +772,57 @@ impl CropEditor {
         painter.rect_filled(pill, CornerRadius::same(13), p.raised);
         painter.rect_stroke(pill, CornerRadius::same(13), Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
         painter.galley(pill.center() - galley.size() / 2.0, galley, p.text);
+    }
+
+    /// Right-clicking the photo offers the common actions without a trip to the side panel.
+    fn canvas_menu(&mut self, ui: &Ui, response: &egui::Response, cfg: &Config) {
+        let ctx = ui.ctx().clone();
+        let multi = self.multi;
+        widgets::context_menu(ui, response, 220.0, |ui| {
+            for (label, op) in [
+                ("Rotate Left", Op::RotateCcw),
+                ("Rotate Right", Op::RotateCw),
+                ("Flip Horizontally", Op::FlipH),
+                ("Flip Vertically", Op::FlipV),
+            ] {
+                if widgets::menu_row(ui, label, "", false).clicked() {
+                    self.transform(&ctx, op);
+                }
+            }
+            widgets::menu_separator(ui);
+            let ratio = self.ratio().unwrap_or(self.area.w / self.area.h);
+            if widgets::menu_row(ui, "Fill the Photo", "", false).clicked() {
+                self.area = self.frame().largest(ratio, self.area.centre());
+            }
+            if self.allow_empty && widgets::menu_row(ui, "Fit the Whole Photo", "", false).clicked() {
+                self.area = self.frame().whole(ratio);
+            }
+            if widgets::menu_row(ui, "Allow Empty Space", "", self.allow_empty).clicked() {
+                self.allow_empty = !self.allow_empty;
+                if !self.allow_empty {
+                    self.settle();
+                }
+            }
+            if !self.is_pristine() && widgets::menu_row(ui, "Reset Everything", "", false).clicked() {
+                self.reset(&ctx, cfg);
+            }
+            if multi {
+                widgets::menu_separator(ui);
+                if widgets::menu_row(ui, "Previous Photo", "←", false).clicked() {
+                    self.menu_step = Some(-1);
+                }
+                if widgets::menu_row(ui, "Next Photo", "→", false).clicked() {
+                    self.menu_step = Some(1);
+                }
+            }
+            widgets::menu_separator(ui);
+            if widgets::menu_row(ui, self.done_label, "Enter", false).clicked() {
+                self.menu_event = Some(true);
+            }
+            if widgets::menu_row(ui, "Cancel", "Esc", false).clicked() {
+                self.menu_event = Some(false);
+            }
+        });
     }
 
     /// "Photo 3 of 13" with arrows, so it is obvious the editor works on one photo of a batch.
@@ -1124,13 +1187,27 @@ impl CropEditor {
             });
 
         let mut step = None;
+        // A menu that is open takes Esc and Enter for itself.
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
+        self.multi = !scene.quick && scene.position.1 > 1;
+        self.done_label = if scene.quick { "Save" } else { "Done" };
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
             self.canvas(ui, rect, host.config());
             step = self.stepper(ui, rect, scene);
         });
+        if !scene.busy {
+            step = step.or(self.menu_step);
+            match self.menu_event {
+                Some(true) if event.is_none() && self.texture.is_some() => event = Some(Event::Done(self.edit())),
+                Some(false) if event.is_none() => event = Some(Event::Cancel),
+                _ => {}
+            }
+        }
+        self.menu_step = None;
+        self.menu_event = None;
 
-        if !scene.busy && event.is_none() && !typing && !ui.ctx().text_edit_focused() {
+        if !scene.busy && event.is_none() && !typing && !menu_open && !ui.ctx().text_edit_focused() {
             let key = |k: egui::Key| ui.input(|i| i.key_pressed(k));
             if key(egui::Key::Escape) {
                 event = Some(Event::Cancel);
@@ -1151,6 +1228,24 @@ impl CropEditor {
         }
         event
     }
+}
+
+/// Turn or flip a photo outside the editor, keeping its crop on the same part of the picture.
+/// Returns false when the crop can't be carried over because the photo's size isn't known yet.
+pub fn turn(edit: &mut Edit, op: Op, natural: Option<(u32, u32)>) -> bool {
+    if let Some(c) = edit.crop {
+        let Some((w, h)) = natural else { return false };
+        let (cw, ch) = edit.canvas_size(w, h);
+        let a = follow(Area { x: c.x as f64, y: c.y as f64, w: c.w as f64, h: c.h as f64 }, op, cw as f64, ch as f64);
+        edit.crop = Some(CropRect { x: a.x.round() as i32, y: a.y.round() as i32, w: a.w.round() as u32, h: a.h.round() as u32 });
+    }
+    if matches!(op, Op::FlipH | Op::FlipV) {
+        // Mirroring a tilted picture tilts it the other way.
+        edit.angle = -edit.angle;
+    }
+    edit.ops.push(op);
+    simplify(&mut edit.ops);
+    true
 }
 
 /// Where a selection ends up when the `fw` x `fh` canvas under it is rotated or flipped.
@@ -1317,6 +1412,27 @@ mod tests {
         let held = f.towards(&square, &bigger);
         assert!((held.w - square.w).abs() < 0.5, "{held:?}");
         assert!(frame(1000.0, 1000.0, 45.0, true).allows(&bigger));
+    }
+
+    #[test]
+    fn turning_a_cropped_photo_four_times_brings_the_crop_back() {
+        let natural = Some((400, 300));
+        let start = Edit { ops: vec![], angle: 0.0, crop: Some(CropRect { x: 20, y: 30, w: 100, h: 60 }) };
+        let mut edit = start.clone();
+        assert!(turn(&mut edit, Op::RotateCw, natural));
+        assert_eq!(edit.crop, Some(CropRect { x: 300 - 90, y: 20, w: 60, h: 100 }));
+        for _ in 0..3 {
+            assert!(turn(&mut edit, Op::RotateCw, natural));
+        }
+        assert_eq!(edit, start);
+        // Without the photo's size a crop can't be carried over, so nothing changes.
+        let mut unknown = start.clone();
+        assert!(!turn(&mut unknown, Op::RotateCw, None));
+        assert_eq!(unknown, start);
+        // A photo with no crop needs no size.
+        let mut plain = Edit::default();
+        assert!(turn(&mut plain, Op::FlipH, None));
+        assert_eq!(plain.ops, vec![Op::FlipH]);
     }
 
     #[test]

@@ -69,6 +69,25 @@ pub fn reveal(path: &Path) {
     imp::reveal(path);
 }
 
+/// Open a file with whatever program the system uses for it.
+pub fn open(path: &Path) {
+    imp::open(path);
+}
+
+/// The licence notices of the components this app is built from. They are
+/// part of the program so that they travel with every copy of it.
+pub const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
+
+/// Write the notices to a text file and open it.
+pub fn show_notices() -> std::io::Result<()> {
+    let path = std::env::temp_dir().join("Quick Photo Resizer - Third-Party Notices.txt");
+    // Notepad on older Windows only breaks lines at CR LF.
+    let text = if cfg!(windows) { NOTICES.replace("\r\n", "\n").replace('\n', "\r\n") } else { NOTICES.to_owned() };
+    std::fs::write(&path, text)?;
+    open(&path);
+    Ok(())
+}
+
 /// Blocking message box, for modes that have no window of their own.
 pub fn message(title: &str, text: &str, error: bool) {
     eprintln!("{title}: {text}");
@@ -186,6 +205,11 @@ mod imp {
             .raw_arg(format!("/select,\"{}\"", path.display()))
             .spawn();
     }
+
+    pub fn open(path: &Path) {
+        // Given a file, Explorer hands it to the program registered for its type.
+        let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+    }
 }
 
 #[cfg(not(windows))]
@@ -207,11 +231,26 @@ mod imp {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         let _ = std::process::Command::new(opener).arg(folder).spawn();
     }
+
+    pub fn open(path: &Path) {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(path).spawn();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_licence_notices_are_built_in() {
+        // Spot checks that the generated file is whole: a permissive licence, the copyleft
+        // one, the fonts, and the C library that cargo's metadata doesn't cover.
+        for expected in ["MIT License", "GNU AFFERO GENERAL PUBLIC LICENSE", "SIL Open Font License", "libwebp", "Copyright (c) 2010, Google Inc."] {
+            assert!(NOTICES.contains(expected), "notices are missing {expected:?}");
+        }
+        assert!(NOTICES.len() > 100_000);
+    }
 
     #[test]
     fn menu_lists_resize_crop_and_pinned_presets() {

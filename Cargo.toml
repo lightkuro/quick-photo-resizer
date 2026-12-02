@@ -1,6 +1,6 @@
 [package]
 name = "quick-photo-resizer"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 edition = "2021"
 description = "Lightweight photo resizer and cropper for Windows"
 license = "AGPL-3.0-only"

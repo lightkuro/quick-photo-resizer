@@ -73,6 +73,14 @@ the app.
   into the frame.
 - The arrows above the photo (or ← and →) step through a batch.
 
+### Right-click menus inside the app
+
+| Right-click | Offers |
+| --- | --- |
+| A photo | Crop & rotate, rotate left/right, reset its changes, resize just that photo (with the current size or a pinned preset), show it or its resized copy in File Explorer, copy its path, remove it or all the others |
+| The space around the photos | Add photos or a folder, reset all crops, clear the list, Presets, Settings, Help |
+| The picture in the crop editor | Rotate, flip, fill the photo, allow empty space, reset, previous/next photo, Done, Cancel |
+
 ### Size modes
 
 | Mode | Result |
@@ -188,11 +196,33 @@ right-click menu is Windows only.
 | `src/instance.rs` | Single-window hand-off when Explorer starts several copies. |
 | `shellext/`, `packaging/win11/` | Optional Windows 11 menu. |
 | `tools/make_icon.py` | Regenerates the icon files. |
+| `about.toml`, `about.hbs` | Settings and layout for the licence notices. |
 
 ## License
 
 [AGPL-3.0](LICENSE). The app is under this licence because the built-in HEIC
 decoder ([`heic`](https://crates.io/crates/heic)) is.
+
+### Licence notices of the components
+
+The app is built from open-source components, many of which (MIT, BSD, ISC
+and others) require their copyright notice to travel with every copy.
+[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) holds all of them. It is
+compiled into the `.exe`, so it is present even when only the `.exe` is
+downloaded or updated: **⋯ → Help → Open-source licences** opens it. The
+release `.zip` carries the file as well.
+
+The build workflow regenerates it for every build with
+[`cargo about`](https://github.com/EmbarkStudios/cargo-about). After adding
+or updating a dependency, refresh the copy in the repository too:
+
+```
+cargo install cargo-about --locked --features cli
+cargo about generate about.hbs -o THIRD-PARTY-NOTICES.txt
+```
+
+A dependency under a licence not listed in `about.toml` makes this fail
+until the licence has been reviewed and added there.
 
 HEIC uses the HEVC video codec, which may be covered by patents in some
 countries regardless of the software licence. That is not a concern for
