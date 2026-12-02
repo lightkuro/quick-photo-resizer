@@ -5,8 +5,9 @@ A small, fast Windows app for resizing and cropping photos. One standalone
 
 - **Bulk resize** photos or whole folders (drag and drop, or pick them).
 - **Exact pixel sizes**: fit inside a box, or hit an exact size by cropping, stretching or adding bars; or scale by percent.
-- **Lightweight crop** with fixed shapes (1:1, 4:3, 16:9, your presets), exact
-  pixel entry, rotate and flip.
+- **Crop editor** with fixed shapes (1:1, 4:3, 16:9, your presets), exact
+  pixel entry, rotate, flip, straighten by any angle, and optional empty space
+  around the photo.
 - **Presets** you can add, edit and reorder.
 - **Right-click menu** in File Explorer: *Resize…*, *Crop…* and up to four
   pinned presets that run instantly without opening a window.
@@ -53,8 +54,24 @@ the option off and on again.
 
 Click any photo to crop, rotate or flip it first. Everything less common
 (file size limit, EXIF, where files are saved) is under **More options** and
-**⋯ → Settings**. Rest the pointer on any setting for three seconds for an
-explanation.
+**Settings** (the gear button, or **⋯ → Settings**). Point at any **(i)** for
+an explanation, or see **⋯ → Help** for the essentials of this page inside
+the app.
+
+### The crop editor
+
+| Tab | What it does | Applies to |
+| --- | --- | --- |
+| Crop | Shape, selection, rotate, flip, straighten, empty space | The photo on screen |
+| Scale | The pixel size the result is saved at | All loaded photos |
+| Presets | Applies a saved preset, as the right-click menu would | All loaded photos |
+
+- Picking a shape takes the largest frame of that shape that fits the photo,
+  so switching between shapes never shrinks the selection.
+- **Allow empty space** lets the frame reach past the photo; the empty part
+  is saved in the bar colour. **Whole photo** then fits the entire photo
+  into the frame.
+- The arrows above the photo (or ← and →) step through a batch.
 
 ### Size modes
 
@@ -92,6 +109,19 @@ quick-photo-resizer --unregister              Remove it
 ```
 
 Preset ids are in the settings file.
+
+### Updates
+
+**Settings → Updates → Check for Updates** downloads a newer release and
+replaces the `.exe` in place; settings and presets are kept. Nothing is
+contacted until you press the button. Releases must carry the bare
+`quick-photo-resizer.exe` file (the release workflow attaches it), so the
+first in-app update is to a release made after `v0.1.0-beta.1`.
+
+To publish a version: set `version` in `Cargo.toml`, push a tag with the same
+number (`v0.1.0-beta.2`), and the workflow builds and publishes it. A tag
+that does not match the version is refused, because the updater compares
+the two.
 
 ### Settings file
 

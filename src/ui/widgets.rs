@@ -25,6 +25,11 @@ pub enum Icon {
     Swap,
     Menu,
     Warning,
+    Gear,
+    Info,
+    Angle,
+    ChevronLeft,
+    ChevronRight,
 }
 
 /// Paint `icon` centred in `rect`, drawn on a `size` point grid.
@@ -121,6 +126,31 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, size: f32, color: C
             line(&[(0.5, 0.4), (0.5, 0.62)]);
             painter.circle_filled(p(0.5, 0.75), size * 0.05, color);
         }
+        Icon::Gear => {
+            // A ring with eight teeth and a hub.
+            painter.line(arc(0.5, 0.5, 0.27, 0.0, std::f32::consts::TAU), stroke);
+            painter.circle_filled(p(0.5, 0.5), size * 0.08, color);
+            for i in 0..6 {
+                let a = i as f32 / 6.0 * std::f32::consts::TAU;
+                let (sin, cos) = a.sin_cos();
+                painter.line_segment(
+                    [p(0.5 + 0.29 * cos, 0.5 + 0.29 * sin), p(0.5 + 0.47 * cos, 0.5 + 0.47 * sin)],
+                    Stroke::new(stroke.width * 2.1, color),
+                );
+            }
+        }
+        Icon::Info => {
+            painter.line(arc(0.5, 0.5, 0.44, 0.0, std::f32::consts::TAU), Stroke::new(stroke.width * 0.85, color));
+            painter.circle_filled(p(0.5, 0.29), size * 0.07, color);
+            painter.line_segment([p(0.5, 0.45), p(0.5, 0.74)], stroke);
+        }
+        Icon::Angle => {
+            // Two arms of an angle with an arc between them.
+            line(&[(0.92, 0.84), (0.1, 0.84), (0.66, 0.14)]);
+            painter.line(arc(0.1, 0.84, 0.42, -0.9, 0.0), Stroke::new(stroke.width * 0.85, color));
+        }
+        Icon::ChevronLeft => line(&[(0.62, 0.22), (0.34, 0.5), (0.62, 0.78)]),
+        Icon::ChevronRight => line(&[(0.38, 0.22), (0.66, 0.5), (0.38, 0.78)]),
     }
 }
 
@@ -271,24 +301,19 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, filled: 
     if tip.is_empty() { response } else { response.on_hover_text(tip) }
 }
 
-/// Selectable pill used for presets and crop ratios.
-pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+/// Square icon button that stays highlighted while its mode is on.
+pub fn icon_button_toggle(ui: &mut Ui, icon: Icon, tip: &str, size: f32, on: bool) -> Response {
     let p = Palette::of(ui);
-    let font = if selected { theme::bold(13.0) } else { theme::font(13.0) };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    // Reserve the width of the bold label so chips don't jump when selected.
-    let widest = ui.painter().layout_no_wrap(text.to_owned(), theme::bold(13.0), Color32::PLACEHOLDER).size().x;
-    let (rect, response) = ui.allocate_exact_size(vec2(widest.max(galley.size().x) + 22.0, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if ui.is_rect_visible(rect) {
         let hover = hover_t(ui, &response);
-        let on = ui.ctx().animate_bool_with_time(response.id.with("on"), selected, 0.14);
-        let fill = mix(mix(p.control, p.control_hover, hover), p.accent, on);
-        let color = mix(p.text, p.on_accent, on);
+        let t = animate(ui.ctx(), response.id.with("on"), on, 0.14);
         let body = pressed_rect(ui, &response, rect);
-        ui.painter().rect_filled(body, CornerRadius::same(14), fill);
-        ui.painter().galley(body.center() - galley.size() / 2.0, galley, color);
+        ui.painter().rect_filled(body, CornerRadius::same(8), mix(mix(p.control, p.control_hover, hover), p.accent, t));
+        paint_icon(ui.painter(), body, icon, (size * 0.47).min(16.0), mix(mix(p.text2, p.text, hover), p.on_accent, t));
     }
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() { response } else { response.on_hover_text(tip) }
 }
 
 /// Segmented control with an optional fixed width and a hover explanation per
@@ -382,6 +407,23 @@ pub fn check_row(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         painter.galley(pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A checkbox row with an (i) at its right end.
+pub fn check_row_info(ui: &mut Ui, label: &str, on: &mut bool, help: &str) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let width = ui.available_width() - 20.0;
+        let row = ui
+            .allocate_ui_with_layout(vec2(width, 26.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(width);
+                check_row(ui, label, on)
+            })
+            .inner;
+        info(ui, help);
+        tip(row, help)
+    })
+    .inner
 }
 
 // ---- tooltips -------------------------------------------------------------
@@ -533,24 +575,36 @@ pub fn menu_separator(ui: &mut Ui) {
 
 /// Slim slider for whole numbers. Returns true while the value changes.
 pub fn slider(ui: &mut Ui, value: &mut u8, min: u8, max: u8) -> bool {
+    let mut v = *value as f32;
+    let changed = slider_f32(ui, &mut v, min as f32, max as f32, 1.0);
+    *value = v.round().clamp(min as f32, max as f32) as u8;
+    changed
+}
+
+/// Slim slider snapping to multiples of `step`. Returns true while the value changes.
+pub fn slider_f32(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32) -> bool {
     let p = Palette::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 16.0, 4.0));
     let mut changed = false;
     if let Some(pos) = response.interact_pointer_pos() {
         let t = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        let new = (min as f32 + t * (max - min) as f32).round() as u8;
-        if new != *value {
+        let raw = min + t * (max - min);
+        let new = ((raw / step).round() * step).clamp(min, max);
+        if (new - *value).abs() > f32::EPSILON {
             *value = new;
             changed = true;
         }
     }
     if ui.is_rect_visible(rect) {
-        let t = (*value - min) as f32 / (max - min).max(1) as f32;
+        let t = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
         let x = track.left() + t * track.width();
+        // Sliders that cross zero fill from the middle, so "no change" reads as empty.
+        let origin = if min < 0.0 && max > 0.0 { track.left() + (-min / (max - min)) * track.width() } else { track.left() };
         let painter = ui.painter();
         painter.rect_filled(track, CornerRadius::same(2), p.control_hover);
-        painter.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), CornerRadius::same(2), p.accent);
+        let filled = Rect::from_min_max(pos2(origin.min(x), track.top()), pos2(origin.max(x), track.bottom()));
+        painter.rect_filled(filled, CornerRadius::same(2), p.accent);
         let grow = ui.ctx().animate_bool_with_time(response.id.with("grab"), response.dragged(), 0.1);
         let r = 8.0 + grow;
         painter.circle_filled(pos2(x, rect.center().y + 1.0), r, Color32::from_black_alpha(40));
@@ -600,6 +654,81 @@ pub fn text_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Res
 pub fn section(ui: &mut Ui, text: &str) {
     let p = Palette::of(ui);
     ui.label(egui::RichText::new(text).font(theme::bold(12.5)).color(p.text2));
+}
+
+/// Section heading followed by an (i) that explains the section.
+pub fn section_info(ui: &mut Ui, text: &str, help: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        section(ui, text);
+        info(ui, help);
+    });
+}
+
+/// A small (i). Pointing at it shows `help` straight away, without the
+/// three-second wait the controls themselves use.
+pub fn info(ui: &mut Ui, help: &str) -> Response {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let t = hover_t(ui, &response);
+        paint_icon(ui.painter(), rect, Icon::Info, 13.0, mix(p.text3, p.accent, t));
+    }
+    if response.hovered() {
+        use egui::RectAlign;
+        let fallbacks = [RectAlign::LEFT_START, RectAlign::RIGHT_START, RectAlign::BOTTOM_START, RectAlign::TOP_START];
+        let mut tooltip =
+            egui::Tooltip::always_open(response.ctx.clone(), response.layer_id, response.id, response.rect).gap(8.0).width(250.0);
+        tooltip.popup = tooltip.popup.align(RectAlign::LEFT_START).align_alternatives(&fallbacks);
+        tooltip.show(|ui| {
+            ui.add(egui::Label::new(egui::RichText::new(help).size(theme::SMALL).color(p.text)).wrap());
+        });
+    }
+    response
+}
+
+/// What a shape tile shows above its label.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TileGlyph {
+    /// A rectangle with these proportions.
+    Ratio(f32),
+    /// A dashed square: any shape.
+    Free,
+    Icon(Icon),
+}
+
+/// Fixed-size square button with a small picture and a label, used for crop shapes.
+pub fn tile(ui: &mut Ui, size: f32, label: &str, glyph: TileGlyph, selected: bool) -> Response {
+    let p = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover = hover_t(ui, &response);
+        let on = animate(ui.ctx(), response.id.with("on"), selected, 0.14);
+        let body = pressed_rect(ui, &response, rect);
+        let fill = mix(mix(p.control, p.control_hover, hover), p.accent, on);
+        let color = mix(p.text, p.on_accent, on);
+        let soft = mix(p.text2, p.on_accent, on);
+        ui.painter().rect_filled(body, CornerRadius::same(10), fill);
+        let picture = Rect::from_center_size(body.center() - vec2(0.0, size * 0.13), Vec2::splat(size * 0.4));
+        match glyph {
+            TileGlyph::Ratio(ratio) => {
+                let ratio = ratio.clamp(0.4, 2.5);
+                let (w, h) = if ratio >= 1.0 { (picture.width(), picture.width() / ratio) } else { (picture.height() * ratio, picture.height()) };
+                let shape = Rect::from_center_size(picture.center(), vec2(w, h));
+                ui.painter().rect_stroke(shape, CornerRadius::same(2), Stroke::new(1.5, soft), StrokeKind::Inside);
+            }
+            TileGlyph::Free => dashed_rect(ui.painter(), picture.shrink(1.0), 2.0, Stroke::new(1.4, soft)),
+            TileGlyph::Icon(icon) => paint_icon(ui.painter(), picture, icon, size * 0.34, soft),
+        }
+        let font = if selected { theme::bold(11.5) } else { theme::font(11.5) };
+        let galley = elided(ui, label, font, color, size - 8.0);
+        ui.painter().galley(
+            pos2(body.center().x - galley.size().x / 2.0, body.bottom() - size * 0.14 - galley.size().y),
+            galley,
+            color,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub fn caption(ui: &mut Ui, text: &str) {

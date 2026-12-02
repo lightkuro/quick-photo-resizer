@@ -9,6 +9,7 @@ use crate::core::config::{Config, FormatChoice, PadColor, ResizeMode, ResizeSpec
 use crate::core::output::{self, Outcome, Source};
 use crate::core::pipeline::{self, Edit, RenderOptions};
 use crate::shell;
+use crate::update::{self, Updater};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +80,7 @@ enum View {
 enum Sheet {
     Presets(PresetsDialog),
     Settings(SettingsDialog),
+    Help,
 }
 
 pub struct App {
@@ -94,6 +96,7 @@ pub struct App {
     result: Option<Summary>,
     show_errors: bool,
     incoming: Option<Receiver<Vec<PathBuf>>>,
+    updater: Updater,
     frame: u64,
 }
 
@@ -117,8 +120,13 @@ impl App {
             result: None,
             show_errors: false,
             incoming,
+            updater: Updater::default(),
             frame: 0,
         };
+        // Keyboard zoom would fight the interface-size setting.
+        cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        cc.egui_ctx.set_zoom_factor(app.cfg.settings.ui_scale.clamp(0.75, 2.0));
+        update::tidy();
         // Heal the right-click menu if the app was moved since it was registered.
         if app.cfg.settings.context_menu {
             let _ = shell::sync(&app.cfg);
@@ -128,7 +136,12 @@ impl App {
             Launch::Crop(path) => {
                 app.add_paths(&[path]);
                 if let Some(item) = app.items.first() {
-                    let editor = CropEditor::open(&cc.egui_ctx, item.id, item.source.path.clone(), item.name.clone(), &item.edit);
+                    // Cropping from File Explorer keeps the photo's size unless a size is picked here;
+                    // that choice stays with this window (see `persist`).
+                    app.cfg.settings.selected_preset = None;
+                    app.cfg.settings.custom = ResizeSpec::ORIGINAL;
+                    let editor =
+                        CropEditor::open(&cc.egui_ctx, item.id, item.source.path.clone(), item.name.clone(), &item.edit, &app.cfg);
                     app.view = View::Crop(Box::new(editor));
                     app.quick_crop = true;
                 }
@@ -323,24 +336,36 @@ impl App {
     }
 
     fn persist(&mut self, ctx: &egui::Context) {
-        if self.cfg == self.saved_cfg || ctx.egui_is_using_pointer() || ctx.text_edit_focused() {
+        // The interface scale applies as soon as it changes.
+        let scale = self.cfg.settings.ui_scale.clamp(0.75, 2.0);
+        if (ctx.zoom_factor() - scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
+        }
+        let mut wanted = self.cfg.clone();
+        if self.quick_crop {
+            // A size chosen while cropping one photo from File Explorer is for that photo only.
+            wanted.settings.selected_preset = self.saved_cfg.settings.selected_preset.clone();
+            wanted.settings.custom = self.saved_cfg.settings.custom;
+        }
+        if wanted == self.saved_cfg || ctx.egui_is_using_pointer() || ctx.text_edit_focused() {
             return;
         }
-        if self.cfg.settings.theme != self.saved_cfg.settings.theme {
-            theme::apply(ctx, self.cfg.settings.theme);
+        if wanted.settings.theme != self.saved_cfg.settings.theme {
+            theme::apply(ctx, wanted.settings.theme);
         }
-        let menu_changed = self.cfg.settings.context_menu != self.saved_cfg.settings.context_menu
-            || (self.cfg.settings.context_menu && self.cfg.presets != self.saved_cfg.presets);
+        let menu_changed = wanted.settings.context_menu != self.saved_cfg.settings.context_menu
+            || (wanted.settings.context_menu && wanted.presets != self.saved_cfg.presets);
         if menu_changed {
-            if let Err(error) = shell::sync(&self.cfg) {
+            if let Err(error) = shell::sync(&wanted) {
+                wanted.settings.context_menu = self.saved_cfg.settings.context_menu;
                 self.cfg.settings.context_menu = self.saved_cfg.settings.context_menu;
                 if let Some(Sheet::Settings(dialog)) = &mut self.sheet {
                     dialog.set_shell_error(Some(format!("Couldn't update the right-click menu: {error:#}")));
                 }
             }
         }
-        let _ = self.cfg.save();
-        self.saved_cfg = self.cfg.clone();
+        let _ = wanted.save();
+        self.saved_cfg = wanted;
     }
 
     fn handle_drops(&mut self, ctx: &egui::Context) {
@@ -374,15 +399,32 @@ impl App {
             if widgets::menu_row(ui, "Settings…", "", false).clicked() {
                 self.sheet = Some(Sheet::Settings(SettingsDialog::default()));
             }
+            widgets::menu_separator(ui);
+            if widgets::menu_row(ui, "Help", "", false).clicked() {
+                self.sheet = Some(Sheet::Help);
+            }
         });
+    }
+
+    /// One-click way into Settings, next to the menu.
+    fn settings_button(&mut self, ui: &mut Ui) {
+        if widgets::icon_button(ui, Icon::Gear, "Settings").clicked() {
+            self.sheet = Some(Sheet::Settings(SettingsDialog::default()));
+        }
     }
 
     fn empty_state(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
         let full = ui.available_rect_before_wrap();
         // Menu in the corner.
-        let corner = Rect::from_min_size(pos2(full.right() - 44.0, full.top() + 12.0), vec2(30.0, 30.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| self.menu_button(ui));
+        let corner = Rect::from_min_size(pos2(full.right() - 76.0, full.top() + 12.0), vec2(62.0, 30.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.settings_button(ui);
+                self.menu_button(ui);
+            });
+        });
 
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let t = ui.ctx().animate_bool_with_time(ui.scope_id().with("drop-hover"), hovering, 0.15);
@@ -436,6 +478,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 self.menu_button(ui);
+                self.settings_button(ui);
                 let busy = self.job.is_some();
                 if Btn::ghost("Clear").enabled(!busy).show(ui).clicked() {
                     self.clear();
@@ -481,7 +524,13 @@ impl App {
                     let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
 
                     if matches!(item.thumb, Thumb::None) {
-                        self.loader.request(item.id, item.generation, item.source.path.clone(), item.edit.clone());
+                        self.loader.request(
+                            item.id,
+                            item.generation,
+                            item.source.path.clone(),
+                            item.edit.clone(),
+                            self.cfg.settings.bar_color,
+                        );
                         item.thumb = Thumb::Requested;
                     }
 
@@ -573,35 +622,49 @@ impl App {
             self.loader.forget(item.id);
             self.result = None;
         } else if let Some(index) = open_crop {
-            let item = &self.items[index];
-            let editor = CropEditor::open(ui.ctx(), item.id, item.source.path.clone(), item.name.clone(), &item.edit);
-            self.view = View::Crop(Box::new(editor));
+            self.open_editor(ui.ctx(), index);
         }
     }
 
     fn size_section(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
-        widgets::section(ui, "Size");
+        widgets::section_info(
+            ui,
+            "Size",
+            "The pixel size photos are saved at. Pick a preset or type a size; Fit, Crop, Stretch and Bars decide \
+             what happens when a photo's shape doesn't match.",
+        );
 
         // One pop-up holds every preset, however many there are.
         let (spec, preset) = self.cfg.active_spec();
+        let original = preset.is_none() && spec.mode == ResizeMode::Original;
         let (title, detail) = match preset {
             Some(preset) => (preset.name.clone(), preset.spec.short()),
+            None if original => ("Original size".to_owned(), String::new()),
             None => ("Custom".to_owned(), if spec.is_valid() { spec.short() } else { String::new() }),
         };
+        enum Pick {
+            Preset(String),
+            Original,
+            Custom,
+        }
         let button = widgets::popup_button(ui, &title, &detail);
-        let mut pick: Option<Option<String>> = None;
+        let mut pick: Option<Pick> = None;
         let mut edit_presets = false;
         widgets::popup_menu(ui, &button, 0.0, |ui| {
             for preset in &self.cfg.presets {
                 let selected = self.cfg.settings.selected_preset.as_deref() == Some(preset.id.as_str());
                 if widgets::menu_row(ui, &preset.name, &preset.spec.short(), selected).clicked() {
-                    pick = Some(Some(preset.id.clone()));
+                    pick = Some(Pick::Preset(preset.id.clone()));
                 }
             }
             widgets::menu_separator(ui);
-            if widgets::menu_row(ui, "Custom", "", self.cfg.settings.selected_preset.is_none()).clicked() {
-                pick = Some(None);
+            if widgets::menu_row(ui, "Original size", "", original).clicked() {
+                pick = Some(Pick::Original);
+            }
+            let custom = self.cfg.settings.selected_preset.is_none() && !original;
+            if widgets::menu_row(ui, "Custom", "", custom).clicked() {
+                pick = Some(Pick::Custom);
             }
             widgets::menu_separator(ui);
             if widgets::menu_row(ui, "Edit presets…", "", false).clicked() {
@@ -611,22 +674,31 @@ impl App {
         if edit_presets {
             self.sheet = Some(Sheet::Presets(PresetsDialog::default()));
         }
-        if let Some(choice) = pick {
-            if choice.is_none() && preset_is_editable(&spec) {
-                // Start the custom size from whatever was selected.
-                self.cfg.settings.custom = spec;
+        let picked = pick.is_some();
+        match pick {
+            Some(Pick::Preset(id)) => self.cfg.settings.selected_preset = Some(id),
+            Some(Pick::Original) => {
+                self.cfg.settings.selected_preset = None;
+                self.cfg.settings.custom = ResizeSpec::ORIGINAL;
             }
-            self.cfg.settings.selected_preset = choice;
+            Some(Pick::Custom) => {
+                // Start the custom size from whatever was selected, if that can be typed in.
+                if preset_is_editable(&spec) {
+                    self.cfg.settings.custom = spec;
+                } else if !preset_is_editable(&self.cfg.settings.custom) {
+                    self.cfg.settings.custom = ResizeSpec::fit(1920, 1920);
+                }
+                self.cfg.settings.selected_preset = None;
+            }
+            None => {}
+        }
+        if picked {
             self.result = None;
         }
 
         // The numbers are always in reach: typing here turns any preset into a custom size.
-        let (spec, preset) = self.cfg.active_spec();
-        let from_preset = preset.is_some();
+        let (spec, _) = self.cfg.active_spec();
         let mut edited = spec;
-        if !preset_is_editable(&edited) && !from_preset {
-            edited.mode = ResizeMode::Fit;
-        }
         if preset_is_editable(&edited) {
             let percent = edited.mode == ResizeMode::Percent;
             ui.horizontal(|ui| {
@@ -694,6 +766,7 @@ impl App {
         widgets::caption(ui, &dialogs::mode_help(&edited));
         if self.cfg.settings.selected_preset.is_none()
             && edited.is_valid()
+            && edited.mode != ResizeMode::Original
             && widgets::link(ui, "Save as preset…").clicked()
         {
             self.sheet = Some(Sheet::Presets(PresetsDialog::with_new(&mut self.cfg, edited)));
@@ -967,17 +1040,77 @@ impl App {
         });
     }
 
+    fn open_editor(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(item) = self.items.get(index) else { return };
+        let editor = CropEditor::open(ctx, item.id, item.source.path.clone(), item.name.clone(), &item.edit, &self.cfg);
+        self.view = View::Crop(Box::new(editor));
+    }
+
+    /// The preset list shown on the editor's Presets tab. Returns true when one was picked.
+    fn preset_list(&mut self, ui: &mut Ui) -> bool {
+        widgets::section_info(
+            ui,
+            "Presets",
+            "Click a preset to use it, just as the right-click menu would: it sets the size, and if the preset \
+             crops to a shape the selection takes that shape.",
+        );
+        let mut picked = false;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let (spec, _) = self.cfg.active_spec();
+            let original = self.cfg.settings.selected_preset.is_none() && spec.mode == ResizeMode::Original;
+            let mut choice: Option<Option<String>> = None;
+            for preset in &self.cfg.presets {
+                let selected = self.cfg.settings.selected_preset.as_deref() == Some(preset.id.as_str());
+                let row = widgets::menu_row(ui, &preset.name, &preset.spec.short(), selected);
+                if row.clicked() {
+                    choice = Some(Some(preset.id.clone()));
+                }
+                widgets::tip(row, &preset.spec.describe());
+            }
+            if widgets::menu_row(ui, "Original size", "", original).clicked() {
+                choice = Some(None);
+            }
+            match choice {
+                Some(Some(id)) => {
+                    self.cfg.settings.selected_preset = Some(id);
+                    picked = true;
+                }
+                Some(None) => {
+                    self.cfg.settings.selected_preset = None;
+                    self.cfg.settings.custom = ResizeSpec::ORIGINAL;
+                    picked = true;
+                }
+                None => {}
+            }
+        });
+        if picked {
+            self.result = None;
+        }
+        ui.add_space(8.0);
+        if Btn::new("Edit Presets…").icon(Icon::Gear).show(ui).clicked() {
+            self.sheet = Some(Sheet::Presets(PresetsDialog::default()));
+        }
+        picked
+    }
+
     fn crop_view(&mut self, ui: &mut Ui) {
-        let View::Crop(editor) = &mut self.view else { return };
+        // The editor is lifted out while it draws so it can call back into the window.
+        let View::Crop(mut editor) = std::mem::replace(&mut self.view, View::Main) else { return };
         let quick = self.quick_crop;
-        let busy = self.job.is_some();
+        let item_id = editor.item_id;
+        let index = self.items.iter().position(|i| i.id == item_id).unwrap_or(0);
         let destination = output::describe_destination(
-            &self.items.iter().filter(|i| i.id == editor.item_id).map(|i| i.source.clone()).collect::<Vec<_>>(),
+            &self.items.iter().filter(|i| i.id == item_id).map(|i| i.source.clone()).collect::<Vec<_>>(),
             &self.cfg.settings,
         );
-        let Some(event) = editor.show(ui, &self.cfg, quick, &destination, busy) else { return };
-        let item_id = editor.item_id;
-        let resize = editor.resize_to.map(|(w, h)| (ResizeSpec::fill(w, h), editor.resize_name.clone()));
+        let scene = crop::Scene {
+            quick,
+            busy: self.job.is_some(),
+            destination: &destination,
+            position: (index, self.items.len()),
+        };
+        let event = editor.show(ui, self, &scene);
         let ctx = ui.ctx().clone();
         let apply = |app: &mut Self, edit: Edit| {
             if let Some(item) = app.items.iter_mut().find(|i| i.id == item_id) {
@@ -990,27 +1123,35 @@ impl App {
             }
         };
         match event {
-            crop::Event::Cancel => {
+            None => self.view = View::Crop(editor),
+            Some(crop::Event::Cancel) => {
                 if quick {
+                    self.view = View::Crop(editor);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else {
-                    self.view = View::Main;
                 }
             }
-            crop::Event::Done(edit) => {
+            Some(crop::Event::Done(edit)) => {
                 apply(self, edit);
                 if quick {
-                    let (spec, name) = resize.unwrap_or((ResizeSpec::ORIGINAL, "Crop".into()));
+                    self.view = View::Crop(editor);
+                    let (spec, preset) = self.cfg.active_spec();
+                    let name = preset.map(|p| p.name.clone()).unwrap_or_else(|| "Crop".into());
                     self.start_job(&ctx, Some(item_id), spec, name, true);
                 } else {
-                    self.view = View::Main;
                     self.result = None;
                 }
             }
-            crop::Event::MoreOptions(edit) => {
+            Some(crop::Event::MoreOptions(edit)) => {
                 apply(self, edit);
                 self.quick_crop = false;
-                self.view = View::Main;
+            }
+            Some(crop::Event::Step(edit, delta)) => {
+                apply(self, edit);
+                let count = self.items.len() as isize;
+                if count > 0 {
+                    let next = (index as isize + delta).rem_euclid(count) as usize;
+                    self.open_editor(&ctx, next);
+                }
             }
         }
     }
@@ -1018,7 +1159,8 @@ impl App {
     fn sheets(&mut self, ctx: &egui::Context) {
         let keep = match &mut self.sheet {
             Some(Sheet::Presets(dialog)) => dialog.show(ctx, &mut self.cfg),
-            Some(Sheet::Settings(dialog)) => dialog.show(ctx, &mut self.cfg),
+            Some(Sheet::Settings(dialog)) => dialog.show(ctx, &mut self.cfg, &mut self.updater),
+            Some(Sheet::Help) => dialogs::help(ctx),
             None => {
                 // Rewind the entrance so the next sheet fades in again.
                 widgets::animate(ctx, dialogs::sheet_fade_id(), false, 0.0);
@@ -1035,6 +1177,20 @@ impl App {
 /// Sizes that can be typed straight into the sidebar fields.
 fn preset_is_editable(spec: &ResizeSpec) -> bool {
     !matches!(spec.mode, ResizeMode::Original | ResizeMode::Ratio)
+}
+
+impl crop::Host for App {
+    fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    fn size_tab(&mut self, ui: &mut Ui) {
+        self.size_section(ui);
+    }
+
+    fn presets_tab(&mut self, ui: &mut Ui) -> bool {
+        self.preset_list(ui)
+    }
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -1056,6 +1212,7 @@ impl eframe::App for App {
         }
         self.poll_thumbs(&ctx);
         self.poll_job(&ctx);
+        self.updater.poll();
 
         let p = Palette::of(ui);
         ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, p.bg);
@@ -1077,8 +1234,8 @@ pub fn run(launch: Launch, incoming: Option<Receiver<Vec<PathBuf>>>) -> eframe::
     let quick = matches!(launch, Launch::Crop(_));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(if quick { "Crop – Quick Photo Resizer" } else { "Quick Photo Resizer" })
-        .with_inner_size(if quick { [920.0, 620.0] } else { [960.0, 640.0] })
-        .with_min_inner_size([720.0, 500.0])
+        .with_inner_size(if quick { [940.0, 680.0] } else { [960.0, 660.0] })
+        .with_min_inner_size([720.0, 520.0])
         .with_drag_and_drop(true);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
