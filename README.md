@@ -118,10 +118,14 @@ contacted until you press the button. Releases must carry the bare
 `quick-photo-resizer.exe` file (the release workflow attaches it), so the
 first in-app update is to a release made after `v0.1.0-beta.1`.
 
-To publish a version: set `version` in `Cargo.toml`, push a tag with the same
-number (`v0.1.0-beta.2`), and the workflow builds and publishes it. A tag
-that does not match the version is refused, because the updater compares
-the two.
+To publish a version, change `version` in `Cargo.toml` and merge that into
+`main`. The workflow sees a version with no release yet, builds it, creates
+the tag `v<version>` and publishes the release. A version with a suffix
+(`0.1.0-beta.2`) becomes a pre-release. Merges that leave the version alone
+only build and test.
+
+Pushing a `v*` tag by hand still publishes too, as long as it matches the
+version; a mismatch is refused, because the updater compares the two.
 
 ### Settings file
 

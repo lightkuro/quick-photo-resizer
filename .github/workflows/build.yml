@@ -10,10 +10,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch makes the older run pointless.
+# A newer push to the same branch makes the older run pointless, except on
+# main and on tags, where a run may be halfway through publishing a release.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,8 +23,44 @@ jobs:
   windows:
     name: Windows build
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read the version and decide whether to publish
+        id: version
+        shell: bash
+        run: |
+          # A release is published when main carries a version that has no
+          # tag yet, so bumping `version` in Cargo.toml is all it takes.
+          # Pushing a v* tag by hand still works.
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::No version found in Cargo.toml"
+            exit 1
+          fi
+          tag="v$version"
+          publish=false
+          case "$GITHUB_REF" in
+            refs/tags/v*)
+              # The in-app updater compares these, so a mismatch would break updates.
+              if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+                echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+                exit 1
+              fi
+              publish=true
+              ;;
+            refs/heads/main)
+              existing=$(git ls-remote --tags origin "refs/tags/$tag")
+              if [ -z "$existing" ]; then
+                publish=true
+              fi
+              ;;
+          esac
+          echo "Version $version, publish: $publish"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - name: Update Rust
         run: rustup update stable --no-self-update
       - name: Install NASM (needed to build the AVIF decoder)
@@ -32,15 +69,6 @@ jobs:
           choco install nasm --no-progress -y
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: Swatinem/rust-cache@v2
-      - name: Check the tag matches the version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          # The in-app updater compares these, so a mismatch would break updates.
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} does not match version $version in Cargo.toml"
-          }
       - name: Test
         run: cargo test --workspace
       - name: Build
@@ -61,7 +89,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.windows.outputs.publish == 'true'
     needs: windows
     runs-on: ubuntu-latest
     permissions:
@@ -78,15 +106,18 @@ jobs:
           cp quick-photo-resizer/quick-photo-resizer.exe quick-photo-resizer.exe
       - uses: softprops/action-gh-release@v2
         with:
+          # On main this creates the tag as well; on a tag push it already exists.
+          tag_name: v${{ needs.windows.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: |
             quick-photo-resizer-windows-x64.zip
             quick-photo-resizer.exe
-          # A tag with a suffix, such as v0.1.0-beta.1, is published as a pre-release.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # A version with a suffix, such as 0.1.0-beta.1, is published as a pre-release.
+          prerelease: ${{ contains(needs.windows.outputs.version, '-') }}
           generate_release_notes: true
           body: |
             **Download:** `quick-photo-resizer-windows-x64.zip` under Assets below. Unzip it anywhere and run `quick-photo-resizer.exe`. No installer.
 
             The `.exe` is not code-signed. On first launch Windows may show "Windows protected your PC": choose **More info → Run anyway**.
 
-            ${{ contains(github.ref_name, '-') && 'This is a test build. It passed its automated tests on Windows, but please report anything that looks or behaves wrong.' || '' }}
+            ${{ contains(needs.windows.outputs.version, '-') && 'This is a test build. It passed its automated tests on Windows, but please report anything that looks or behaves wrong.' || '' }}
