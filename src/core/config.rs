@@ -250,6 +250,10 @@ pub struct Settings {
 
     // App
     pub theme: ThemeChoice,
+    /// Size of the whole interface; 1.0 is the system's own scale.
+    pub ui_scale: f32,
+    /// Offer test builds (pre-releases) when checking for updates.
+    pub test_updates: bool,
     pub context_menu: bool,
     /// Preset selected in the main window (`None` = custom size).
     pub selected_preset: Option<String>,
@@ -278,6 +282,8 @@ impl Default for Settings {
             no_upscale: true,
             bar_color: PadColor::Black,
             theme: ThemeChoice::System,
+            ui_scale: 1.0,
+            test_updates: false,
             context_menu: false,
             selected_preset: Some("large".into()),
             custom: ResizeSpec::fit(1920, 1080),
@@ -380,6 +386,10 @@ impl Config {
         }
         let s = &mut self.settings;
         s.quality = s.quality.clamp(1, 100);
+        if !s.ui_scale.is_finite() {
+            s.ui_scale = 1.0;
+        }
+        s.ui_scale = s.ui_scale.clamp(0.75, 2.0);
         s.limit_kb = s.limit_kb.max(1);
         if s.subfolder_name.trim().is_empty() {
             s.subfolder_name = "Resized".into();

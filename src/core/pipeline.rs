@@ -42,11 +42,13 @@ pub enum Op {
     FlipV,
 }
 
-/// A pixel rectangle in the photo *after* orientation and [`Op`]s.
+/// A pixel rectangle in the photo *after* orientation, [`Op`]s and free
+/// rotation. It may reach past the photo; whatever lies outside becomes
+/// empty space in the bar colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CropRect {
-    pub x: u32,
-    pub y: u32,
+    pub x: i32,
+    pub y: i32,
     pub w: u32,
     pub h: u32,
 }
@@ -55,12 +57,22 @@ pub struct CropRect {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Edit {
     pub ops: Vec<Op>,
+    /// Free rotation in degrees, clockwise, applied after `ops`.
+    pub angle: f32,
     pub crop: Option<CropRect>,
 }
 
+/// Angles this small are treated as no rotation at all.
+const ANGLE_EPSILON: f32 = 0.01;
+const MAX_SIDE: u32 = 30_000;
+
 impl Edit {
     pub fn is_empty(&self) -> bool {
-        self.ops.is_empty() && self.crop.is_none()
+        self.ops.is_empty() && self.crop.is_none() && !self.has_angle()
+    }
+
+    pub fn has_angle(&self) -> bool {
+        self.angle.abs() >= ANGLE_EPSILON
     }
 
     /// Whether the ops swap width and height.
@@ -73,23 +85,29 @@ impl Edit {
             == 1
     }
 
-    /// Size of the photo once the ops and crop are applied.
-    pub fn output_size(&self, w: u32, h: u32) -> (u32, u32) {
+    /// Size of the area the crop rectangle lives in: the photo after `ops`,
+    /// grown to hold the freely rotated picture.
+    pub fn canvas_size(&self, w: u32, h: u32) -> (u32, u32) {
         let (w, h) = if self.swaps_axes() { (h, w) } else { (w, h) };
+        if self.has_angle() { rotated_size(w, h, self.angle) } else { (w, h) }
+    }
+
+    /// Size of the photo once the ops, rotation and crop are applied.
+    pub fn output_size(&self, w: u32, h: u32) -> (u32, u32) {
         match self.crop {
-            Some(c) => {
-                let c = clamp_crop(c, w, h);
-                (c.w, c.h)
-            }
-            None => (w, h),
+            Some(c) => (c.w.clamp(1, MAX_SIDE), c.h.clamp(1, MAX_SIDE)),
+            None => self.canvas_size(w, h),
         }
     }
 }
 
-pub fn clamp_crop(c: CropRect, w: u32, h: u32) -> CropRect {
-    let x = c.x.min(w.saturating_sub(1));
-    let y = c.y.min(h.saturating_sub(1));
-    CropRect { x, y, w: c.w.clamp(1, w - x), h: c.h.clamp(1, h - y) }
+/// Bounding box of a `w` x `h` photo rotated by `angle` degrees.
+pub fn rotated_size(w: u32, h: u32, angle: f32) -> (u32, u32) {
+    let (sin, cos) = (angle as f64).to_radians().sin_cos();
+    let (w, h) = (w as f64, h as f64);
+    let bw = (w * cos.abs() + h * sin.abs()).round().max(1.0);
+    let bh = (w * sin.abs() + h * cos.abs()).round().max(1.0);
+    (bw as u32, bh as u32)
 }
 
 pub fn apply_ops(mut img: DynamicImage, ops: &[Op]) -> DynamicImage {
@@ -102,6 +120,124 @@ pub fn apply_ops(mut img: DynamicImage, ops: &[Op]) -> DynamicImage {
         };
     }
     img
+}
+
+fn fill_rgba(color: PadColor) -> [u8; 4] {
+    match color {
+        PadColor::Black => [0, 0, 0, 255],
+        PadColor::White => [255, 255, 255, 255],
+        PadColor::Transparent => [0, 0, 0, 0],
+    }
+}
+
+/// Rotate by any angle (degrees, clockwise) about the centre. The result is
+/// large enough to hold the whole photo; the corners it leaves are `fill`.
+pub fn rotate_free(img: &DynamicImage, angle: f32, fill: PadColor) -> DynamicImage {
+    use rayon::prelude::*;
+    if angle.abs() < ANGLE_EPSILON {
+        return img.clone();
+    }
+    let fill_px = fill_rgba(fill);
+    let alpha = img.color().has_alpha() || fill == PadColor::Transparent;
+    let channels = if alpha { 4 } else { 3 };
+    let src: Vec<u8> = if alpha { img.to_rgba8().into_raw() } else { img.to_rgb8().into_raw() };
+    let (sw, sh) = (img.width() as usize, img.height() as usize);
+    let (dw, dh) = rotated_size(img.width(), img.height(), angle);
+    let (dw, dh) = (dw as usize, dh as usize);
+    let (sin, cos) = (angle as f64).to_radians().sin_cos();
+    let (half_sw, half_sh) = (sw as f64 / 2.0, sh as f64 / 2.0);
+    let (half_dw, half_dh) = (dw as f64 / 2.0, dh as f64 / 2.0);
+
+    // A sample outside the photo reads as the fill colour, which also
+    // softens the rotated edges.
+    let sample = |x: i64, y: i64, c: usize| -> f64 {
+        if x < 0 || y < 0 || x >= sw as i64 || y >= sh as i64 {
+            fill_px[c] as f64
+        } else {
+            src[(y as usize * sw + x as usize) * channels + c] as f64
+        }
+    };
+    let mut out = vec![0u8; dw * dh * channels];
+    out.par_chunks_mut(dw * channels).enumerate().for_each(|(y, row)| {
+        let cy = y as f64 + 0.5 - half_dh;
+        for x in 0..dw {
+            let cx = x as f64 + 0.5 - half_dw;
+            // Inverse rotation: where in the source does this pixel come from?
+            let u = cx * cos + cy * sin + half_sw - 0.5;
+            let v = -cx * sin + cy * cos + half_sh - 0.5;
+            let pixel = &mut row[x * channels..(x + 1) * channels];
+            if u <= -1.0 || v <= -1.0 || u >= sw as f64 || v >= sh as f64 {
+                pixel.copy_from_slice(&fill_px[..channels]);
+                continue;
+            }
+            let (x0, y0) = (u.floor(), v.floor());
+            let (fx, fy) = (u - x0, v - y0);
+            let (x0, y0) = (x0 as i64, y0 as i64);
+            for (c, value) in pixel.iter_mut().enumerate() {
+                let top = sample(x0, y0, c) * (1.0 - fx) + sample(x0 + 1, y0, c) * fx;
+                let bottom = sample(x0, y0 + 1, c) * (1.0 - fx) + sample(x0 + 1, y0 + 1, c) * fx;
+                *value = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
+    if alpha {
+        DynamicImage::ImageRgba8(image::RgbaImage::from_raw(dw as u32, dh as u32, out).expect("sized above"))
+    } else {
+        DynamicImage::ImageRgb8(image::RgbImage::from_raw(dw as u32, dh as u32, out).expect("sized above"))
+    }
+}
+
+/// Cut `rect` out of `img`. Parts of the rectangle outside the photo are
+/// filled with `fill`.
+pub fn crop_padded(img: &DynamicImage, rect: CropRect, fill: PadColor) -> DynamicImage {
+    let (iw, ih) = (img.width() as i64, img.height() as i64);
+    let (w, h) = (rect.w.clamp(1, MAX_SIDE), rect.h.clamp(1, MAX_SIDE));
+    let (x, y) = (rect.x as i64, rect.y as i64);
+    if x >= 0 && y >= 0 && x + w as i64 <= iw && y + h as i64 <= ih {
+        return img.crop_imm(x as u32, y as u32, w, h);
+    }
+    // The part of the rectangle that overlaps the photo, if any.
+    let (left, top) = (x.max(0), y.max(0));
+    let (right, bottom) = ((x + w as i64).min(iw), (y + h as i64).min(ih));
+    let fill_px = fill_rgba(fill);
+    let overlap = (right > left && bottom > top)
+        .then(|| img.crop_imm(left as u32, top as u32, (right - left) as u32, (bottom - top) as u32));
+    if fill == PadColor::Transparent || img.color().has_alpha() {
+        let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba(fill_px));
+        if let Some(part) = overlap {
+            image::imageops::replace(&mut canvas, &part.to_rgba8(), left - x, top - y);
+        }
+        DynamicImage::ImageRgba8(canvas)
+    } else {
+        let mut canvas = image::RgbImage::from_pixel(w, h, image::Rgb([fill_px[0], fill_px[1], fill_px[2]]));
+        if let Some(part) = overlap {
+            image::imageops::replace(&mut canvas, &part.to_rgb8(), left - x, top - y);
+        }
+        DynamicImage::ImageRgb8(canvas)
+    }
+}
+
+/// Apply every per-photo adjustment. `scale` is how much smaller `img` is
+/// than the real photo (1.0 for the real thing, less for previews), so the
+/// crop rectangle, which is in real pixels, can be scaled to match.
+pub fn apply_edit(img: DynamicImage, edit: &Edit, scale: f64, fill: PadColor) -> DynamicImage {
+    let mut image = to_8bit(apply_ops(img, &edit.ops));
+    if edit.has_angle() {
+        image = rotate_free(&image, edit.angle, fill);
+    }
+    if let Some(crop) = edit.crop {
+        let s = |v: f64| (v * scale).round();
+        let rect = CropRect {
+            x: s(crop.x as f64) as i32,
+            y: s(crop.y as f64) as i32,
+            w: s(crop.w as f64).max(1.0) as u32,
+            h: s(crop.h as f64).max(1.0) as u32,
+        };
+        if (rect.x, rect.y, rect.w, rect.h) != (0, 0, image.width(), image.height()) {
+            image = crop_padded(&image, rect, fill);
+        }
+    }
+    image
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -519,11 +655,7 @@ pub fn resample(src: &DynamicImage, g: &Geometry) -> Result<DynamicImage> {
 fn add_bars(img: &DynamicImage, (w, h): (u32, u32), color: PadColor) -> DynamicImage {
     let x = ((w - img.width().min(w)) / 2) as i64;
     let y = ((h - img.height().min(h)) / 2) as i64;
-    let fill = match color {
-        PadColor::Black => [0, 0, 0, 255],
-        PadColor::White => [255, 255, 255, 255],
-        PadColor::Transparent => [0, 0, 0, 0],
-    };
+    let fill = fill_rgba(color);
     if color == PadColor::Transparent || img.color().has_alpha() {
         let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba(fill));
         image::imageops::replace(&mut canvas, &img.to_rgba8(), x, y);
@@ -706,13 +838,7 @@ const MIN_QUALITY: u8 = 20;
 /// Render already-decoded pixels to an encoded file in memory.
 pub fn render(loaded: Loaded, edit: &Edit, opts: &RenderOptions) -> Result<Rendered> {
     let Loaded { image, keep, icc, exif } = loaded;
-    let mut image = to_8bit(apply_ops(image, &edit.ops));
-    if let Some(crop) = edit.crop {
-        let c = clamp_crop(crop, image.width(), image.height());
-        if (c.w, c.h) != (image.width(), image.height()) {
-            image = image.crop_imm(c.x, c.y, c.w, c.h);
-        }
-    }
+    let image = apply_edit(image, edit, 1.0, opts.bars);
     let g = geometry(image.width(), image.height(), &opts.spec, opts.no_upscale);
     let mut out = resample(&image, &g)?;
     drop(image);
@@ -897,7 +1023,7 @@ mod tests {
 
     #[test]
     fn edit_ops_and_crop_apply_before_resize() {
-        let edit = Edit { ops: vec![Op::RotateCw], crop: Some(CropRect { x: 10, y: 20, w: 100, h: 200 }) };
+        let edit = Edit { ops: vec![Op::RotateCw], angle: 0.0, crop: Some(CropRect { x: 10, y: 20, w: 100, h: 200 }) };
         assert_eq!(edit.output_size(800, 600), (100, 200));
         let mut o = opts(ResizeSpec::percent(50.0));
         o.format = FormatChoice::Png;
@@ -909,13 +1035,81 @@ mod tests {
     #[test]
     fn crop_only_is_pixel_exact() {
         let src = gradient(200, 100);
-        let edit = Edit { ops: vec![], crop: Some(CropRect { x: 50, y: 10, w: 60, h: 40 }) };
+        let edit = Edit { ops: vec![], angle: 0.0, crop: Some(CropRect { x: 50, y: 10, w: 60, h: 40 }) };
         let mut o = opts(ResizeSpec::ORIGINAL);
         o.format = FormatChoice::Png;
         let r = render(loaded(src.clone(), ImageFormat::Png), &edit, &o).unwrap();
         let back = decode(&r.bytes).to_rgb8();
         assert_eq!(back.get_pixel(0, 0), src.to_rgb8().get_pixel(50, 10));
         assert_eq!(back.get_pixel(59, 39), src.to_rgb8().get_pixel(109, 49));
+    }
+
+    #[test]
+    fn a_crop_reaching_past_the_photo_is_padded() {
+        let red = DynamicImage::ImageRgb8(RgbImage::from_pixel(100, 60, Rgb([240, 10, 10])));
+        // 20 px of empty space on every side.
+        let edit = Edit { ops: vec![], angle: 0.0, crop: Some(CropRect { x: -20, y: -20, w: 140, h: 100 }) };
+        assert_eq!(edit.output_size(100, 60), (140, 100));
+        for (bars, want) in [(PadColor::Black, [0, 0, 0, 255]), (PadColor::White, [255, 255, 255, 255]), (PadColor::Transparent, [0, 0, 0, 0])] {
+            let mut o = opts(ResizeSpec::ORIGINAL);
+            o.format = FormatChoice::Png;
+            o.bars = bars;
+            let r = render(loaded(red.clone(), ImageFormat::Png), &edit, &o).unwrap();
+            assert_eq!((r.width, r.height), (140, 100));
+            let back = decode(&r.bytes).to_rgba8();
+            assert_eq!(back.get_pixel(5, 5).0, want, "{bars:?} corner");
+            assert_eq!(back.get_pixel(135, 95).0, want, "{bars:?} far corner");
+            assert_eq!(back.get_pixel(20, 20).0, [240, 10, 10, 255], "{bars:?} photo starts at the offset");
+            assert_eq!(back.get_pixel(119, 79).0, [240, 10, 10, 255], "{bars:?} photo ends at the offset");
+        }
+        // Entirely outside the photo: just empty space, never a panic.
+        let outside = crop_padded(&red, CropRect { x: 500, y: 500, w: 10, h: 10 }, PadColor::White).to_rgb8();
+        assert_eq!(outside.get_pixel(5, 5), &Rgb([255, 255, 255]));
+    }
+
+    #[test]
+    fn free_rotation_turns_clockwise_and_grows_the_canvas() {
+        // A quarter turn done the slow way must match the exact one.
+        let mut img = RgbImage::from_pixel(40, 20, Rgb([0, 0, 0]));
+        for y in 0..10 {
+            for x in 0..20 {
+                img.put_pixel(x, y, Rgb([255, 0, 0])); // red top-left quarter
+            }
+        }
+        let img = DynamicImage::ImageRgb8(img);
+        assert_eq!(rotated_size(40, 20, 90.0), (20, 40));
+        let slow = rotate_free(&img, 90.0, PadColor::Black).to_rgb8();
+        let exact = img.rotate90().to_rgb8();
+        assert_eq!(slow.dimensions(), exact.dimensions());
+        for (x, y) in [(15, 5), (5, 5), (15, 30), (5, 30)] {
+            assert_eq!(slow.get_pixel(x, y), exact.get_pixel(x, y), "at {x},{y}");
+        }
+
+        // 45 degrees: a bigger canvas, photo in the middle, fill in the corners.
+        let white = DynamicImage::ImageRgb8(RgbImage::from_pixel(100, 100, Rgb([255, 255, 255])));
+        let (w, h) = rotated_size(100, 100, 45.0);
+        assert_eq!((w, h), (141, 141));
+        let turned = rotate_free(&white, 45.0, PadColor::Black).to_rgb8();
+        assert_eq!(turned.dimensions(), (141, 141));
+        assert_eq!(turned.get_pixel(70, 70), &Rgb([255, 255, 255]));
+        assert_eq!(turned.get_pixel(2, 2), &Rgb([0, 0, 0]));
+        assert_eq!(turned.get_pixel(138, 2), &Rgb([0, 0, 0]));
+
+        // No angle means no work and no change.
+        assert_eq!(rotate_free(&white, 0.0, PadColor::Black).to_rgb8(), white.to_rgb8());
+        let edit = Edit { ops: vec![Op::RotateCw], angle: 45.0, crop: None };
+        assert_eq!(edit.canvas_size(200, 100), rotated_size(100, 200, 45.0));
+        assert!(!edit.is_empty());
+    }
+
+    #[test]
+    fn previews_scale_the_crop_with_the_picture() {
+        let img = gradient(400, 200);
+        let edit = Edit { ops: vec![], angle: 0.0, crop: Some(CropRect { x: 100, y: 50, w: 200, h: 100 }) };
+        let full = apply_edit(img.clone(), &edit, 1.0, PadColor::Black);
+        let half = apply_edit(thumbnail(&img, 200), &edit, 0.5, PadColor::Black);
+        assert_eq!((full.width(), full.height()), (200, 100));
+        assert_eq!((half.width(), half.height()), (100, 50));
     }
 
     #[test]

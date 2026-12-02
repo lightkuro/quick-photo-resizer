@@ -1,9 +1,10 @@
 [package]
 name = "quick-photo-resizer"
-version = "0.1.0"
+version = "0.1.0-beta.2"
 edition = "2021"
 description = "Lightweight photo resizer and cropper for Windows"
 license = "AGPL-3.0-only"
+repository = "https://github.com/lightkuro/quick-photo-resizer"
 publish = false
 
 [workspace]
@@ -29,6 +30,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
 anyhow = "1"
+# In-app updates: fetch the release list and the new executable over HTTPS.
+# Certificates are checked against the operating system's own store, so the
+# updater also works behind antivirus or company HTTPS inspection.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

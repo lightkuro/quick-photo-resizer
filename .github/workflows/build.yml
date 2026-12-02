@@ -32,6 +32,15 @@ jobs:
           choco install nasm --no-progress -y
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: Swatinem/rust-cache@v2
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          # The in-app updater compares these, so a mismatch would break updates.
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match version $version in Cargo.toml"
+          }
       - name: Test
         run: cargo test --workspace
       - name: Build
@@ -63,10 +72,15 @@ jobs:
           name: quick-photo-resizer-windows-x64
           path: quick-photo-resizer
       - name: Zip
-        run: zip -r quick-photo-resizer-windows-x64.zip quick-photo-resizer
+        run: |
+          zip -r quick-photo-resizer-windows-x64.zip quick-photo-resizer
+          # The app's own updater downloads this file directly.
+          cp quick-photo-resizer/quick-photo-resizer.exe quick-photo-resizer.exe
       - uses: softprops/action-gh-release@v2
         with:
-          files: quick-photo-resizer-windows-x64.zip
+          files: |
+            quick-photo-resizer-windows-x64.zip
+            quick-photo-resizer.exe
           # A tag with a suffix, such as v0.1.0-beta.1, is published as a pre-release.
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

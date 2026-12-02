@@ -6,6 +6,7 @@ mod core;
 mod instance;
 mod shell;
 mod ui;
+mod update;
 
 use cli::Command;
 use ui::app::Launch;

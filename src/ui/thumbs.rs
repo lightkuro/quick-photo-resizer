@@ -1,5 +1,6 @@
 //! Background thumbnail loading so the window never blocks on decoding.
 
+use crate::core::config::PadColor;
 use crate::core::pipeline::{self, Edit};
 use eframe::egui;
 use std::collections::VecDeque;
@@ -14,6 +15,7 @@ struct Request {
     generation: u32,
     path: PathBuf,
     edit: Edit,
+    bars: PadColor,
 }
 
 pub struct Loaded {
@@ -43,9 +45,9 @@ impl Loader {
     }
 
     /// Newest requests are served first: they are what is on screen now.
-    pub fn request(&self, id: u64, generation: u32, path: PathBuf, edit: Edit) {
+    pub fn request(&self, id: u64, generation: u32, path: PathBuf, edit: Edit, bars: PadColor) {
         let (lock, signal) = &*self.queue;
-        lock.lock().unwrap().push_front(Request { id, generation, path, edit });
+        lock.lock().unwrap().push_front(Request { id, generation, path, edit, bars });
         signal.notify_one();
     }
 
@@ -86,20 +88,12 @@ fn render(request: &Request) -> anyhow::Result<(egui::ColorImage, (u32, u32))> {
     let loaded = pipeline::load(&request.path)?;
     let natural = (loaded.image.width(), loaded.image.height());
     // Shrink first: rotating and cropping a small image is much cheaper.
-    let has_crop = request.edit.crop.is_some();
-    let working = pipeline::thumbnail(&loaded.image, if has_crop { 1600 } else { THUMB_SIZE });
+    let detailed = request.edit.crop.is_some() || request.edit.has_angle();
+    let working = pipeline::thumbnail(&loaded.image, if detailed { 1600 } else { THUMB_SIZE });
     drop(loaded);
     let scale = working.width() as f64 / natural.0.max(1) as f64;
-    let mut image = pipeline::apply_ops(working, &request.edit.ops);
-    if let Some(c) = request.edit.crop {
-        let s = |v: u32| (v as f64 * scale).round() as u32;
-        let c = pipeline::clamp_crop(
-            pipeline::CropRect { x: s(c.x), y: s(c.y), w: s(c.w).max(1), h: s(c.h).max(1) },
-            image.width(),
-            image.height(),
-        );
-        image = pipeline::thumbnail(&image.crop_imm(c.x, c.y, c.w, c.h), THUMB_SIZE);
-    }
+    let edited = pipeline::apply_edit(working, &request.edit, scale, request.bars);
+    let image = pipeline::thumbnail(&edited, THUMB_SIZE);
     Ok((to_color_image(&image), natural))
 }
 
