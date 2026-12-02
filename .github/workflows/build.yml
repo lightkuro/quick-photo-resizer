@@ -1,0 +1,70 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update Rust
+        run: rustup update stable --no-self-update
+      - name: Install NASM (needed to build the AVIF decoder)
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\win11-menu | Out-Null
+          Copy-Item target\release\quick-photo-resizer.exe dist\
+          Copy-Item target\release\qpr_shellext.dll dist\win11-menu\
+          Copy-Item packaging\win11\* dist\win11-menu\ -Recurse
+          Copy-Item README.md, LICENSE dist\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-photo-resizer-windows-x64
+          path: dist
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: quick-photo-resizer-windows-x64
+          path: quick-photo-resizer
+      - name: Zip
+        run: zip -r quick-photo-resizer-windows-x64.zip quick-photo-resizer
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: quick-photo-resizer-windows-x64.zip
+          generate_release_notes: true

@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse ("package with external location") manifest. It gives the shell
+  extension a package identity, which Windows 11 requires before it will show
+  an entry in the modern right-click menu. Nothing is installed from this
+  package: the app keeps running from its own folder.
+
+  The Publisher below must match the subject of the certificate the package is
+  signed with. Install-Win11Menu.ps1 fills it in for you.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  IgnorableNamespaces="uap uap10 rescap desktop4 desktop5 com">
+
+  <Identity
+    Name="QuickPhotoResizer"
+    Publisher="CN=Quick Photo Resizer (Self-signed)"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Quick Photo Resizer</DisplayName>
+    <PublisherDisplayName>Quick Photo Resizer</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application
+      Id="QuickPhotoResizer"
+      Executable="quick-photo-resizer.exe"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        AppListEntry="none"
+        DisplayName="Quick Photo Resizer"
+        Description="Resize and crop photos"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <!-- Keep this list in sync with EXTENSIONS and SYSTEM_EXTENSIONS in src/core/pipeline.rs. -->
+            <desktop5:ItemType Type=".jpg"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jpeg"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jpe"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jfif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".png"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".webp"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".heic"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".heif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".hif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".avif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jxl"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".gif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".bmp"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".tif"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".tiff"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".tga"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".qoi"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".ico"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".ppm"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".pgm"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".pbm"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".pnm"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".dds"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".hdr"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".exr"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".ff"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".dng"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".cr2"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".cr3"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".nef"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".nrw"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".arw"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".sr2"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".orf"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".rw2"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".raf"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".pef"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".srw"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jxr"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".wdp"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+            <desktop5:ItemType Type="Directory"><desktop5:Verb Id="QuickResize" Clsid="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" /></desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="Quick Photo Resizer menu">
+              <com:Class Id="7B1E6C3A-52C4-4F0E-9B0D-5D2C9A6E41F7" Path="qpr_shellext.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>
