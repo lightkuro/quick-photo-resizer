@@ -67,4 +67,12 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: quick-photo-resizer-windows-x64.zip
+          # A tag with a suffix, such as v0.1.0-beta.1, is published as a pre-release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
+          body: |
+            **Download:** `quick-photo-resizer-windows-x64.zip` under Assets below. Unzip it anywhere and run `quick-photo-resizer.exe`. No installer.
+
+            The `.exe` is not code-signed. On first launch Windows may show "Windows protected your PC": choose **More info → Run anyway**.
+
+            ${{ contains(github.ref_name, '-') && 'This is a test build. It passed its automated tests on Windows, but please report anything that looks or behaves wrong.' || '' }}
