@@ -656,7 +656,10 @@ const HELP: &[(&str, &[&str])] = &[
     ),
     (
         "Shortcuts",
-        &["Ctrl+O adds photos. In the crop editor: Enter confirms, Esc cancels, ← and → change photo."],
+        &[
+            "Ctrl+O adds photos. In the crop editor: Enter confirms, Esc cancels, ← and → change photo.",
+            "Right-click a photo, the space around the photos, or the picture in the crop editor for a menu of quick actions.",
+        ],
     ),
     (
         "Your settings",
@@ -691,10 +694,31 @@ pub fn help(ctx: &egui::Context) -> bool {
             }
         });
         ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if Btn::primary("Done").min_width(84.0).show(ui).clicked() {
-                open = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.label(
+                egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(theme::SMALL).color(p.text3),
+            );
+            let licences = widgets::link(ui, "Open-source licences");
+            if licences.clicked() {
+                if let Err(error) = crate::shell::show_notices() {
+                    crate::shell::message("Quick Photo Resizer", &format!("Couldn't open the licence notices.\n\n{error}"), true);
+                }
             }
+            widgets::tip(
+                licences,
+                "Opens a text file with the licence of every open-source component this app is built from.",
+            );
+            let source = widgets::link(ui, "Source code");
+            if source.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY")));
+            }
+            widgets::tip(source, "This app is free software under the AGPL-3.0 licence. Opens its page on GitHub.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Btn::primary("Done").min_width(84.0).show(ui).clicked() {
+                    open = false;
+                }
+            });
         });
     });
     open && !dismissed

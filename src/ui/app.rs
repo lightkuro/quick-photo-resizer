@@ -7,7 +7,7 @@ use super::thumbs::Loader;
 use super::widgets::{self, Btn, Icon};
 use crate::core::config::{Config, FormatChoice, PadColor, ResizeMode, ResizeSpec};
 use crate::core::output::{self, Outcome, Source};
-use crate::core::pipeline::{self, Edit, RenderOptions};
+use crate::core::pipeline::{self, Edit, Op, RenderOptions};
 use crate::shell;
 use crate::update::{self, Updater};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
@@ -34,7 +34,8 @@ enum Thumb {
 
 enum Status {
     Idle,
-    Saved,
+    /// Where the resized copy was written.
+    Saved(PathBuf),
     Skipped,
     Failed(String),
 }
@@ -72,6 +73,26 @@ struct Job {
     close_when_done: bool,
 }
 
+/// What a right-click menu in the photo grid asked for.
+enum GridAction {
+    Crop(usize),
+    Turn(usize, Op),
+    ResetEdit(usize),
+    /// Resize just this photo: with the current size, or with the preset of the given id.
+    Resize(usize, Option<String>),
+    Reveal(PathBuf),
+    CopyPath(PathBuf),
+    Remove(usize),
+    RemoveOthers(usize),
+    AddPhotos,
+    AddFolder,
+    ResetAllEdits,
+    Clear,
+    Presets,
+    Settings,
+    Help,
+}
+
 enum View {
     Main,
     Crop(Box<CropEditor>),
@@ -98,6 +119,8 @@ pub struct App {
     incoming: Option<Receiver<Vec<PathBuf>>>,
     updater: Updater,
     frame: u64,
+    /// A menu was showing when this frame began, so a click now is dismissing it.
+    menu_was_open: bool,
 }
 
 impl App {
@@ -122,6 +145,7 @@ impl App {
             incoming,
             updater: Updater::default(),
             frame: 0,
+            menu_was_open: false,
         };
         // Keyboard zoom would fight the interface-size setting.
         cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
@@ -253,9 +277,9 @@ impl App {
                             match outcome.path {
                                 Some(path) => {
                                     job.summary.saved += 1;
-                                    job.summary.reveal.get_or_insert(path);
+                                    job.summary.reveal.get_or_insert(path.clone());
                                     if let Some(item) = item {
-                                        item.status = Status::Saved;
+                                        item.status = Status::Saved(path);
                                     }
                                 }
                                 None => {
@@ -416,6 +440,9 @@ impl App {
     fn empty_state(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
         let full = ui.available_rect_before_wrap();
+        let mut action = None;
+        let background = ui.interact(full, ui.scope_id().with("empty-background"), Sense::click());
+        widgets::context_menu(ui, &background, 210.0, |ui| Self::window_menu_rows(ui, &mut action, false, false));
         // Menu in the corner.
         let corner = Rect::from_min_size(pos2(full.right() - 76.0, full.top() + 12.0), vec2(62.0, 30.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
@@ -462,6 +489,104 @@ impl App {
                 }
             });
         });
+        if let Some(action) = action {
+            self.run_grid_action(ui.ctx(), action);
+        }
+    }
+
+    /// The rows every right-click menu in the main window ends with.
+    fn window_menu_rows(ui: &mut Ui, action: &mut Option<GridAction>, has_photos: bool, any_edited: bool) {
+        if widgets::menu_row(ui, "Add Photos…", "Ctrl+O", false).clicked() {
+            *action = Some(GridAction::AddPhotos);
+        }
+        if widgets::menu_row(ui, "Add Folder…", "", false).clicked() {
+            *action = Some(GridAction::AddFolder);
+        }
+        if has_photos {
+            widgets::menu_separator(ui);
+            if any_edited && widgets::menu_row(ui, "Reset All Crops", "", false).clicked() {
+                *action = Some(GridAction::ResetAllEdits);
+            }
+            if widgets::menu_row(ui, "Clear All Photos", "", false).clicked() {
+                *action = Some(GridAction::Clear);
+            }
+        }
+        widgets::menu_separator(ui);
+        if widgets::menu_row(ui, "Presets…", "", false).clicked() {
+            *action = Some(GridAction::Presets);
+        }
+        if widgets::menu_row(ui, "Settings…", "", false).clicked() {
+            *action = Some(GridAction::Settings);
+        }
+        if widgets::menu_row(ui, "Help", "", false).clicked() {
+            *action = Some(GridAction::Help);
+        }
+    }
+
+    fn set_edit(&mut self, index: usize, edit: Edit) {
+        let Some(item) = self.items.get_mut(index) else { return };
+        if item.edit != edit {
+            item.edit = edit;
+            item.generation += 1;
+            item.thumb = Thumb::None;
+            item.status = Status::Idle;
+            self.result = None;
+        }
+    }
+
+    fn run_grid_action(&mut self, ctx: &egui::Context, action: GridAction) {
+        match action {
+            GridAction::Crop(index) => self.open_editor(ctx, index),
+            GridAction::Turn(index, op) => {
+                let Some(item) = self.items.get(index) else { return };
+                let mut edit = item.edit.clone();
+                if crop::turn(&mut edit, op, item.natural) {
+                    self.set_edit(index, edit);
+                }
+            }
+            GridAction::ResetEdit(index) => self.set_edit(index, Edit::default()),
+            GridAction::Resize(index, preset) => {
+                let Some(id) = self.items.get(index).map(|item| item.id) else { return };
+                let (spec, name) = match preset.and_then(|id| self.cfg.presets.iter().find(|p| p.id == id)) {
+                    Some(preset) => (preset.spec, preset.name.clone()),
+                    None => {
+                        let (spec, preset) = self.cfg.active_spec();
+                        (spec, preset.map(|p| p.name.clone()).unwrap_or_else(|| "Custom".into()))
+                    }
+                };
+                self.start_job(ctx, Some(id), spec, name, false);
+            }
+            GridAction::Reveal(path) => shell::reveal(&path),
+            GridAction::CopyPath(path) => ctx.copy_text(path.display().to_string()),
+            GridAction::Remove(index) => {
+                if index < self.items.len() {
+                    let item = self.items.remove(index);
+                    self.loader.forget(item.id);
+                    self.result = None;
+                }
+            }
+            GridAction::RemoveOthers(index) => {
+                if index < self.items.len() {
+                    let keep = self.items.swap_remove(index);
+                    for item in self.items.drain(..) {
+                        self.loader.forget(item.id);
+                    }
+                    self.items.push(keep);
+                    self.result = None;
+                }
+            }
+            GridAction::AddPhotos => self.pick_photos(),
+            GridAction::AddFolder => self.pick_folder(),
+            GridAction::ResetAllEdits => {
+                for index in 0..self.items.len() {
+                    self.set_edit(index, Edit::default());
+                }
+            }
+            GridAction::Clear => self.clear(),
+            GridAction::Presets => self.sheet = Some(Sheet::Presets(PresetsDialog::default())),
+            GridAction::Settings => self.sheet = Some(Sheet::Settings(SettingsDialog::default())),
+            GridAction::Help => self.sheet = Some(Sheet::Help),
+        }
     }
 
     fn header(&mut self, ui: &mut Ui) {
@@ -473,7 +598,7 @@ impl App {
             ui.label(egui::RichText::new(title).font(theme::bold(16.0)));
             let edited = self.items.iter().filter(|i| !i.edit.is_empty()).count();
             if edited > 0 {
-                ui.label(egui::RichText::new(format!("{edited} cropped")).size(theme::SMALL).color(p.text2));
+                ui.label(egui::RichText::new(format!("{edited} edited")).size(theme::SMALL).color(p.text2));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -505,9 +630,20 @@ impl App {
         let card = (width - gap * (columns as f32 - 1.0)) / columns as f32;
         let row_height = card + 46.0;
         let rows = self.items.len().div_ceil(columns);
-        let mut open_crop = None;
-        let mut remove = None;
+        let mut action: Option<GridAction> = None;
         let frame = self.frame;
+        let count = self.items.len();
+        let any_edited = self.items.iter().any(|i| !i.edit.is_empty());
+        let (current_size, _) = self.cfg.active_spec();
+        let current_size = current_size.short();
+        let pinned: Vec<(String, String, String)> =
+            self.cfg.pinned().map(|p| (p.id.clone(), p.name.clone(), p.spec.short())).collect();
+
+        // Behind the cards: right-clicking the gaps gives the window's own menu.
+        let background = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("grid-background"), Sense::click());
+        if !busy {
+            widgets::context_menu(ui, &background, 210.0, |ui| Self::window_menu_rows(ui, &mut action, true, any_edited));
+        }
 
         ui.spacing_mut().item_spacing.y = gap;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height, rows, |ui, range| {
@@ -521,7 +657,11 @@ impl App {
                     let tile = Rect::from_min_size(origin, vec2(card, card));
                     let whole = Rect::from_min_size(origin, vec2(card, row_height));
                     let response = ui.interact(whole, egui::Id::unique(("card", item.id)), Sense::click());
-                    let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
+                    // `hovered()` turns false while the pointer is on the remove button, which sits on
+                    // top of the card; that used to hide the button just as it was about to be clicked.
+                    let menu_open = widgets::context_menu_open(&response);
+                    let hover =
+                        ui.ctx().animate_bool_with_time(response.id.with("h"), response.contains_pointer() || menu_open, 0.12);
 
                     if matches!(item.thumb, Thumb::None) {
                         self.loader.request(
@@ -577,7 +717,7 @@ impl App {
                     }
                     let status_badge = Rect::from_min_size(tile.max - vec2(32.0, 32.0), vec2(24.0, 24.0));
                     match &item.status {
-                        Status::Saved => {
+                        Status::Saved(_) => {
                             painter.rect_filled(status_badge, 12.0, p.success);
                             widgets::paint_icon(painter, status_badge, Icon::Check, 12.0, Color32::WHITE);
                         }
@@ -600,29 +740,76 @@ impl App {
                         let strong = if close_response.hovered() { 200 } else { 130 };
                         painter.rect_filled(close, 12.0, Color32::from_black_alpha((strong as f32 * hover) as u8));
                         widgets::paint_icon(painter, close, Icon::Close, 9.0, Color32::WHITE.gamma_multiply(hover));
-                        if close_response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            remove = Some(index);
+                        if widgets::tip(close_response.on_hover_cursor(egui::CursorIcon::PointingHand), "Remove from the list")
+                            .clicked()
+                        {
+                            action = Some(GridAction::Remove(index));
                         }
+                    }
+
+                    let openable = !matches!(item.thumb, Thumb::Failed(_));
+                    if !busy {
+                        widgets::context_menu(ui, &response, 240.0, |ui| {
+                            if openable {
+                                if widgets::menu_row(ui, "Crop & Rotate…", "", false).clicked() {
+                                    action = Some(GridAction::Crop(index));
+                                }
+                                if widgets::menu_row(ui, "Rotate Left", "", false).clicked() {
+                                    action = Some(GridAction::Turn(index, Op::RotateCcw));
+                                }
+                                if widgets::menu_row(ui, "Rotate Right", "", false).clicked() {
+                                    action = Some(GridAction::Turn(index, Op::RotateCw));
+                                }
+                                if !item.edit.is_empty() && widgets::menu_row(ui, "Reset Crop & Rotation", "", false).clicked() {
+                                    action = Some(GridAction::ResetEdit(index));
+                                }
+                                widgets::menu_separator(ui);
+                                if widgets::menu_row(ui, "Resize This Photo", &current_size, false).clicked() {
+                                    action = Some(GridAction::Resize(index, None));
+                                }
+                                for (id, name, size) in &pinned {
+                                    if widgets::menu_row(ui, &format!("Resize to {name}"), size, false).clicked() {
+                                        action = Some(GridAction::Resize(index, Some(id.clone())));
+                                    }
+                                }
+                                widgets::menu_separator(ui);
+                            }
+                            if widgets::menu_row(ui, "Show in File Explorer", "", false).clicked() {
+                                action = Some(GridAction::Reveal(item.source.path.clone()));
+                            }
+                            if let Status::Saved(saved) = &item.status {
+                                if widgets::menu_row(ui, "Show Resized Copy", "", false).clicked() {
+                                    action = Some(GridAction::Reveal(saved.clone()));
+                                }
+                            }
+                            if widgets::menu_row(ui, "Copy File Path", "", false).clicked() {
+                                action = Some(GridAction::CopyPath(item.source.path.clone()));
+                            }
+                            widgets::menu_separator(ui);
+                            if widgets::menu_row(ui, "Remove from List", "", false).clicked() {
+                                action = Some(GridAction::Remove(index));
+                            }
+                            if count > 1 && widgets::menu_row(ui, "Remove All Others", "", false).clicked() {
+                                action = Some(GridAction::RemoveOthers(index));
+                            }
+                        });
                     }
 
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let response = match &item.status {
                         Status::Failed(error) => response.on_hover_text(error),
-                        _ => response.on_hover_text("Click to crop or rotate"),
+                        _ => response.on_hover_text("Click to crop or rotate. Right-click for more."),
                     };
-                    if response.clicked() && !busy && remove.is_none() && !matches!(item.thumb, Thumb::Failed(_)) {
-                        open_crop = Some(index);
+                    // The click that dismisses a menu shouldn't also open the photo under it.
+                    if response.clicked() && !busy && action.is_none() && openable && !self.menu_was_open {
+                        action = Some(GridAction::Crop(index));
                     }
                 }
             }
         });
 
-        if let Some(index) = remove {
-            let item = self.items.remove(index);
-            self.loader.forget(item.id);
-            self.result = None;
-        } else if let Some(index) = open_crop {
-            self.open_editor(ui.ctx(), index);
+        if let Some(action) = action {
+            self.run_grid_action(ui.ctx(), action);
         }
     }
 
@@ -1201,6 +1388,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame += 1;
         let ctx = ui.ctx().clone();
+        self.menu_was_open = egui::Popup::is_any_open(&ctx);
         self.handle_drops(&ctx);
         let open_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
         if ctx.input_mut(|i| i.consume_shortcut(&open_shortcut))

@@ -540,6 +540,53 @@ pub fn popup_menu<R>(ui: &Ui, button: &Response, width: f32, add: impl FnOnce(&m
         .map(|inner| inner.inner)
 }
 
+/// Identity of `target`'s right-click menu. It changes each time the menu is
+/// reopened while already showing (see [`context_menu`]).
+fn context_menu_id(target: &Response) -> egui::Id {
+    let base = egui::Popup::default_response_id(target);
+    let generation: u32 = target.ctx.data(|d| d.get_temp(base.with("generation"))).unwrap_or(0);
+    base.with(generation)
+}
+
+/// Whether `target`'s right-click menu is showing.
+pub fn context_menu_open(target: &Response) -> bool {
+    egui::Popup::is_id_open(&target.ctx, context_menu_id(target))
+}
+
+/// The menu shown when `target` is right-clicked, opening at the pointer.
+pub fn context_menu<R>(ui: &Ui, target: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let p = Palette::of(ui);
+    if target.secondary_clicked() && context_menu_open(target) {
+        // Right-clicking again moves the menu to the pointer, as Windows menus do. egui would
+        // treat that click as a click outside the open menu and close it, so the reopened menu
+        // gets a fresh identity.
+        let key = egui::Popup::default_response_id(target).with("generation");
+        ui.ctx().data_mut(|d| {
+            let generation: u32 = d.get_temp(key).unwrap_or(0);
+            d.insert_temp(key, generation.wrapping_add(1));
+        });
+    }
+    let id = context_menu_id(target);
+    let open = egui::Popup::is_id_open(ui.ctx(), id) || target.secondary_clicked();
+    let t = animate(ui.ctx(), id.with("fade"), open, 0.12);
+    let frame = egui::Frame::popup(ui.style())
+        .fill(p.raised)
+        .stroke(Stroke::new(1.0, p.line))
+        .inner_margin(5)
+        .multiply_with_opacity(t);
+    egui::Popup::context_menu(target)
+        .id(id)
+        .width(width)
+        .gap(2.0)
+        .frame(frame)
+        .show(|ui| {
+            ui.set_opacity(t);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            add(ui)
+        })
+        .map(|inner| inner.inner)
+}
+
 /// One line of a pop-up menu, with a tick when it is the current choice.
 pub fn menu_row(ui: &mut Ui, label: &str, detail: &str, selected: bool) -> Response {
     let p = Palette::of(ui);
